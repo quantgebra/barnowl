@@ -1,0 +1,78 @@
+import type { EntityManager } from "@mikro-orm/core";
+import { OidcProvider } from "./OidcProvider.ts";
+import { OidcProviderRecord } from "./OidcProviderRecord.ts";
+import type { OidcProviderSettings } from "./OidcProviderSettings.ts";
+
+// =====================================================================================================================
+// the OIDC providers of the server, found by name, which is what their addresses contain. A provider's settings are
+// read from the database each time it is looked for, in the caller's transaction, which ends before the handler asks
+// the provider anything; a provider is made again when its settings changed, so that a change takes effect at once,
+// and is kept while they did not, so that what it found out about the provider is not asked again.
+export class OidcProviders {
+
+    // =================================================================================================================
+    // CLASS
+    // =================================================================================================================
+
+    // =================================================================================================================
+    // INSTANCE
+    // =================================================================================================================
+    // the providers that were made, by name, each with what its settings were when it was made
+    private readonly madeProviders: Map<string, { provider: OidcProvider; fingerprint: string }> = new Map();
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // the provider with the name as the database keeps it, read in the caller's transaction; undefined when there is
+    // none
+    public async find(entityManager: EntityManager, name: string): Promise<OidcProvider | undefined> {
+        const record: OidcProviderRecord | null = await OidcProviderRecord.findByName(entityManager, name);
+        const settings: OidcProviderSettings | undefined = record?.toSettings();
+
+        if (settings === undefined) {
+            this.madeProviders.delete(name);
+        }
+
+        const result: OidcProvider | undefined = this.providerOf(settings);
+
+        return result;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // the provider with the id as the database keeps it, such as the one that a login was made through, read in the
+    // caller's transaction; undefined when there is none
+    public async findById(entityManager: EntityManager, id: string): Promise<OidcProvider | undefined> {
+        const record: OidcProviderRecord | null = await OidcProviderRecord.findById(entityManager, id);
+        const settings: OidcProviderSettings | undefined = record?.toSettings();
+        const result: OidcProvider | undefined = this.providerOf(settings);
+
+        return result;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // the provider that the settings make, the one that was made before while they have not changed
+    private providerOf(settings: OidcProviderSettings | undefined): OidcProvider | undefined {
+        let result: OidcProvider | undefined = undefined;
+
+        if (settings !== undefined) {
+            const fingerprint: string = JSON.stringify(settings);
+            const madeProvider: { provider: OidcProvider; fingerprint: string } | undefined = this.madeProviders.get(
+                settings.name,
+            );
+
+            if (madeProvider !== undefined && madeProvider.fingerprint === fingerprint) {
+                result = madeProvider.provider;
+            }
+            else {
+                result = new OidcProvider(settings);
+                this.madeProviders.set(
+                    settings.name,
+                    {
+                        provider: result,
+                        fingerprint,
+                    },
+                );
+            }
+        }
+
+        return result;
+    }
+}

@@ -1,0 +1,506 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- how a sign-in through an OIDC provider works, step by step; the sequence diagrams are drawn by mermaid -->
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+const isDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+mermaid.initialize({ startOnLoad: true, theme: isDark ? "dark" : "default" });
+</script>
+<title>OIDC Sign-in Flow</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet"
+    href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&display=swap">
+<link rel="stylesheet"
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet"
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* layout: one reading column; the sequence diagram is the centrepiece and runs the full width */
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --fg: #1b2230;
+  --muted: #5b6577;
+  --line: #d6dbe4;
+  --front: #2f5fd0;
+  --front-soft: #e6edfb;
+  --back: #a85d00;
+  --back-soft: #fbefdc;
+  --font-display: "Bricolage Grotesque", "Inter", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #12161d; --surface: #191f29; --fg: #e4e8ef; --muted: #98a2b3; --line: #2c3441;
+    --front: #7ea3ff; --front-soft: #1d2a45; --back: #f0ad55; --back-soft: #3a2a14;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #12161d; --surface: #191f29; --fg: #e4e8ef; --muted: #98a2b3; --line: #2c3441;
+  --front: #7ea3ff; --front-soft: #1d2a45; --back: #f0ad55; --back-soft: #3a2a14;
+  color-scheme: dark;
+}
+body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 16px; line-height: 1.6; }
+.page {
+  max-width: 1000px; margin: 0 auto; padding-block: 40px 80px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 56px;
+}
+.prose { max-width: 70ch; }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; line-height: 1.15; margin: 0; }
+h1 { font-size: clamp(2rem, 5vw, 2.9rem); letter-spacing: -0.01em; }
+h2 { font-size: 1.6rem; }
+h3 { font-size: 1.15rem; }
+p { margin: 0; }
+section { display: grid; gap: 18px; min-width: 0; }
+.eyebrow {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.lede { font-size: 1.15rem; }
+code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background: var(--front-soft);
+  padding: 0.08em 0.35em;
+  border-radius: 4px;
+}
+code.back { background: var(--back-soft); color: var(--back); }
+nav.toc { display: flex; flex-wrap: wrap; gap: 8px; }
+nav.toc a {
+  font-size: 0.85rem; color: var(--fg); text-decoration: none; border: 1px solid var(--line);
+  padding: 4px 10px; border-radius: 999px; background: var(--surface);
+}
+nav.toc a:hover, nav.toc a:focus-visible { border-color: var(--front); color: var(--front); outline: none; }
+.fix {
+  display: grid; gap: 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+  padding: 18px 20px; max-width: 80ch;
+}
+.fix ol { margin: 0; padding-left: 1.3em; display: grid; gap: 8px; }
+figure { margin: 0; display: grid; gap: 10px; min-width: 0; }
+figcaption { font-size: 0.9rem; color: var(--muted); max-width: 78ch; }
+.diagram {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 16px;
+  overflow-x: auto;
+}
+.diagram svg.hand {
+  display: block;
+  width: 100%;
+  max-width: 760px;
+  min-width: 560px;
+  height: auto;
+  margin: 0 auto;
+  color: var(--fg);
+}
+pre.mermaid { margin: 0; background: transparent; }
+svg .box { fill: var(--surface); stroke: currentColor; stroke-width: 1.3; }
+svg .name { font-family: var(--font-body); font-weight: 600; font-size: 15px; fill: currentColor; }
+svg .sub { font-family: var(--font-body); font-size: 12px; fill: var(--muted); }
+svg .front { stroke: var(--front); stroke-width: 2; fill: none; }
+svg .back { stroke: var(--back); stroke-width: 2; fill: none; stroke-dasharray: 7 5; }
+svg .lab-front { font-family: var(--font-mono); font-size: 12px; fill: var(--front); }
+svg .lab-back { font-family: var(--font-mono); font-size: 12px; fill: var(--back); }
+svg .none { stroke: var(--muted); stroke-width: 1.3; fill: none; stroke-dasharray: 2 5; }
+svg .lab-none { font-family: var(--font-mono); font-size: 12px; fill: var(--muted); }
+svg .head-front { fill: var(--front); }
+svg .head-back { fill: var(--back); }
+.legend { display: flex; flex-wrap: wrap; gap: 18px; font-size: 0.88rem; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 8px; }
+.swatch { width: 28px; height: 0; border-top: 2px solid var(--front); }
+.swatch.back { border-top: 2px dashed var(--back); }
+.table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+table { border-collapse: collapse; width: 100%; font-size: 0.92rem; }
+th, td { text-align: left; vertical-align: top; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+tr:last-child td { border-bottom: none; }
+th { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; }
+td.step { font-family: var(--font-mono); white-space: nowrap; color: var(--muted); }
+pre.wire {
+  margin: 0; font-family: var(--font-mono); font-size: 0.82rem; line-height: 1.55; white-space: pre;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; overflow-x: auto;
+}
+.wire-grid { display: grid; gap: 16px; }
+.wire-item { display: grid; gap: 8px; min-width: 0; }
+.wire-item h3 { font-size: 1rem; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.tag {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.tag.front { background: var(--front-soft); color: var(--front); }
+.tag.back { background: var(--back-soft); color: var(--back); }
+.wire-item p { font-size: 0.93rem; max-width: 78ch; }
+.notes { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: 78ch; }
+.note { color: var(--muted); }
+</style>
+
+<div class="page">
+
+<header style="display:grid; gap:16px;">
+  <p class="eyebrow">YardDog · OpenID Connect, authorization code flow with PKCE</p>
+  <h1>How signing in through a provider works</h1>
+  <p class="lede prose">
+    Signing in through Authentik, Auth0 or any OIDC provider bounces the browser out to the provider and back.
+    While it's back, YardDog calls the provider directly to swap a one-time code for proof of who the person is.
+  </p>
+  <nav class="toc" aria-label="Sections">
+    <a href="#misconceptions">Easy to get wrong</a>
+    <a href="#channels">Two channels</a>
+    <a href="#sequence">The full sequence</a>
+    <a href="#wire">What each message carries</a>
+    <a href="#secrets">State, nonce, PKCE, secret</a>
+    <a href="#variants">Already signed in, failures, logout</a>
+    <a href="#code">Where it is in the code</a>
+    <a href="#know">Things to know</a>
+  </nav>
+</header>
+
+<section id="misconceptions">
+  <p class="eyebrow">Before the details</p>
+  <h2>Two things that are easy to get wrong</h2>
+  <div class="fix">
+    <p>A common first picture: the person submits a form on our login page, is redirected to the provider, signs in
+      there, and then the provider calls our server and redirects the person back to it. Two parts of that are not
+      what happens.</p>
+    <ol>
+      <li><strong>The provider button is a link, not a form.</strong> The login page shows “Sign in with
+        Authentik” as a plain <code>&lt;a href="/auth/oidc/authentik/login?next=…"&gt;</code>. Clicking it is a
+        GET. Only the user-name-and-password box is a form.</li>
+      <li><strong>The provider never calls our server.</strong> It only <em>redirects the browser</em> back to our
+        callback URL, carrying a one-time <code>code</code>. Then <em>our server calls the provider</em>, at its
+        token endpoint, to trade that code for the ID token. It's one return trip through the browser, plus one
+        call from us to them. No request ever goes from the provider to us. This is why YardDog can sign people in
+        through a provider even when the provider can't reach YardDog's address.</li>
+    </ol>
+  </div>
+</section>
+
+<section id="channels">
+  <p class="eyebrow">The shape</p>
+  <h2>Two channels: through the browser, and server to server</h2>
+  <figure>
+    <div class="diagram">
+      <svg class="hand" viewBox="0 0 760 330" role="img"
+          aria-label="The browser talks to YardDog and to the provider through redirects. YardDog talks to the
+              provider directly to fetch its discovery document and exchange the code for tokens. The provider
+              never sends a request to YardDog."
+          >
+        <defs>
+          <marker id="hf" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+              orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" class="head-front"/>
+          </marker>
+          <marker id="hb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+              orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" class="head-back"/>
+          </marker>
+        </defs>
+
+        <rect class="box" x="290" y="20" width="180" height="58" rx="8"/>
+        <text class="name" x="380" y="45" text-anchor="middle">Browser</text>
+        <text class="sub" x="380" y="64" text-anchor="middle">follows every redirect</text>
+
+        <rect class="box" x="40" y="240" width="200" height="58" rx="8"/>
+        <text class="name" x="140" y="265" text-anchor="middle">YardDog</text>
+        <text class="sub" x="140" y="284" text-anchor="middle">the relying party (client)</text>
+
+        <rect class="box" x="520" y="240" width="200" height="58" rx="8"/>
+        <text class="name" x="620" y="265" text-anchor="middle">Provider</text>
+        <text class="sub" x="620" y="284" text-anchor="middle">e.g. Authentik</text>
+
+        <!-- front channel: browser and yarddog -->
+        <line class="front" x1="300" y1="80" x2="160" y2="236" marker-start="url(#hf)" marker-end="url(#hf)"/>
+        <text class="lab-front" x="212" y="140" text-anchor="end">pages, redirects,</text>
+        <text class="lab-front" x="212" y="156" text-anchor="end">callback with code</text>
+
+        <!-- front channel: browser and provider -->
+        <line class="front" x1="460" y1="80" x2="600" y2="236" marker-start="url(#hf)" marker-end="url(#hf)"/>
+        <text class="lab-front" x="548" y="140">authorize request,</text>
+        <text class="lab-front" x="548" y="156">provider's login page</text>
+
+        <!-- back channel: yarddog to provider -->
+        <line class="back" x1="242" y1="258" x2="516" y2="258" marker-end="url(#hb)"/>
+        <text class="lab-back" x="380" y="250" text-anchor="middle">discovery, token exchange</text>
+
+        <!-- the arrow that does not exist -->
+        <line class="none" x1="516" y1="284" x2="244" y2="284"/>
+        <text class="lab-none" x="380" y="318" text-anchor="middle">no request from provider to YardDog</text>
+      </svg>
+    </div>
+    <div class="legend">
+      <span><i class="swatch"></i>front channel: through the browser, as redirects</span>
+      <span><i class="swatch back"></i>back channel: YardDog calls the provider directly</span>
+    </div>
+    <figcaption>
+      Everything that passes through the browser can be seen or tampered with by the browser, so the front channel
+      carries only a short-lived <code>code</code>. The ID token, the proof of who the person is, comes back only on
+      the back channel, in YardDog's own HTTPS call.
+    </figcaption>
+  </figure>
+</section>
+
+<section id="sequence">
+  <p class="eyebrow">Sequence diagram</p>
+  <h2>From “not signed in” to “signed in”, every hop</h2>
+  <p class="prose">
+    This example uses a provider named <code>authentik</code>. The shaded blocks are back-channel calls from
+    YardDog to the provider. Everything else goes through the browser.
+  </p>
+  <figure>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  autonumber
+  actor B as Browser
+  participant Y as YardDog
+  participant P as Provider (Authentik)
+
+  B->>Y: GET /deployments (no cookie)
+  Y-->>B: 303 Location: /login?next=/deployments
+  B->>Y: GET /login?next=/deployments
+  Y-->>B: 200 login page, link "Sign in with Authentik"
+  Note over B: the person clicks the link (a GET, not a form)
+  B->>Y: GET /auth/oidc/authentik/login?next=/deployments
+
+  rect rgba(168, 93, 0, 0.12)
+    Note over Y,P: back channel, only the first time (then cached)
+    Y->>P: GET /.well-known/openid-configuration
+    P-->>Y: issuer, authorization, token and end-session endpoints,<br/>jwks_uri (where its signing keys are)
+  end
+
+  Y->>Y: make state, nonce, PKCE verifier and challenge<br/>store them by state for 10 minutes
+  Y-->>B: 303 Location: provider /authorize?client_id, redirect_uri,<br/>scope, state, nonce, code_challenge
+  B->>P: GET /authorize?...
+  P-->>B: provider's sign-in page
+  B->>P: POST user name, password, MFA (on the provider)
+  P->>P: check the person and their access to this application
+  P-->>B: 302 Location: YardDog /auth/oidc/authentik/callback?code=...&state=...
+  B->>Y: GET /auth/oidc/authentik/callback?code=...&state=...
+  Y->>Y: look up the pending login by state<br/>(same provider, not older than 10 minutes)
+
+  rect rgba(168, 93, 0, 0.12)
+    Note over Y,P: back channel
+    Y->>P: POST /token: code, redirect_uri, code_verifier,<br/>client_id, client_secret
+    P-->>Y: 200 {id_token, access_token}
+  end
+
+  Y->>Y: check the ID token: signature, iss, aud, exp, nonce<br/>read sub, preferred_username, name, email, groups
+  Y->>Y: find or create the user by (issuer, sub)<br/>createLoginSession: new row in app_login_session
+  Y-->>B: 303 Location: /deployments<br/>Set-Cookie: yarddog_session=secret
+  B->>Y: GET /deployments (with cookie)
+  Y-->>B: 200 the page
+</pre>
+    </div>
+    <figcaption>
+      Steps 10 to 14 happen entirely on the provider's site, and YardDog sees none of it. YardDog's part ends at the
+      redirect in step 9 and starts again when the browser arrives at the callback in step 15.
+    </figcaption>
+  </figure>
+</section>
+
+<section id="wire">
+  <p class="eyebrow">On the wire</p>
+  <h2>What the four messages that matter carry</h2>
+  <div class="wire-grid">
+    <div class="wire-item">
+      <h3>Step 9 · YardDog sends the browser to the provider <span class="tag front">front channel</span></h3>
+<pre class="wire">303 See Other
+Location: https://auth.example.com/application/o/authorize/
+    ?response_type=code
+    &amp;client_id=yarddog
+    &amp;redirect_uri=https://yarddog.example.com/auth/oidc/authentik/callback
+    &amp;scope=openid profile email
+    &amp;state=Qm9...            <span class="note">random; ties the callback to this login</span>
+    &amp;nonce=x7T...            <span class="note">random; must come back inside the ID token</span>
+    &amp;code_challenge=E9M...   <span class="note">SHA-256 of the PKCE verifier YardDog keeps</span>
+    &amp;code_challenge_method=S256</pre>
+      <p>Nothing here is secret: the browser and anyone watching it can see it. The verifier itself stays on
+        YardDog; only its hash goes out.</p>
+    </div>
+    <div class="wire-item">
+      <h3>Step 14 · The provider sends the browser back <span class="tag front">front channel</span></h3>
+<pre class="wire">302 Found
+Location: https://yarddog.example.com/auth/oidc/authentik/callback
+    ?code=SplxlOBeZQQYbYS6WxSbIA   <span class="note">one-time, expires in about a minute</span>
+    &amp;state=Qm9...                  <span class="note">the same value YardDog sent</span></pre>
+      <p>The provider only redirects to a <code>redirect_uri</code> registered for this client. That's why the
+        callback address must be registered exactly in Authentik.</p>
+    </div>
+    <div class="wire-item">
+      <h3>Step 17 · YardDog trades the code <span class="tag back">back channel</span></h3>
+<pre class="wire">POST /application/o/token/
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=authorization_code
+&amp;code=SplxlOBeZQQYbYS6WxSbIA
+&amp;redirect_uri=https://yarddog.example.com/auth/oidc/authentik/callback
+&amp;code_verifier=dBjftJeZ4CVP...   <span class="note">the provider hashes it and compares with step 9</span>
+&amp;client_id=yarddog
+&amp;client_secret=...               <span class="note">from the database, never sent to the browser</span></pre>
+    </div>
+    <div class="wire-item">
+      <h3>Step 18 · The provider answers with the ID token <span class="tag back">back channel</span></h3>
+<pre class="wire">{
+  "id_token": "eyJhbGciOiJSUzI1NiIs...",   <span class="note">a signed JWT, checked; decoded below</span>
+  "access_token": "...",                   <span class="note">not used by YardDog, thrown away</span>
+  "token_type": "Bearer"
+}
+
+ID token claims:
+{
+  "iss": "https://auth.example.com/application/o/yarddog/",  <span class="note">must be the issuer</span>
+  "aud": "yarddog",                                         <span class="note">must be our client_id</span>
+  "exp": 1795800000,                                        <span class="note">must be in the future</span>
+  "nonce": "x7T...",                                        <span class="note">must match step 9</span>
+  "sub": "b1c0e7...",                <span class="note">who the person is, for good: user = (iss, sub)</span>
+  "preferred_username": "alice",
+  "name": "Alice Example",
+  "email": "alice@example.com",
+  "groups": ["yarddog-admins"]
+}</pre>
+      <p>Which claim holds the user name, name, email and groups is set per provider in the auth settings. The
+        defaults are the ones shown.</p>
+    </div>
+  </div>
+</section>
+
+<section id="secrets">
+  <p class="eyebrow">Why all the random values</p>
+  <h2>Each check stops a different attack</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Value</th><th>Made</th><th>Checked</th><th>Stops</th></tr></thead>
+      <tbody>
+        <tr><td><code>state</code></td><td>Step 8, by YardDog</td><td>Step 16: must name a login YardDog started,
+          for this provider, within 10 minutes</td><td>Someone tricking your browser into finishing <em>their</em>
+          login, so that you end up signed in as them (login CSRF).</td></tr>
+        <tr><td><code>nonce</code></td><td>Step 8</td><td>Step 19: must be in the ID token</td><td>An ID token
+          from some other login being replayed into this one.</td></tr>
+        <tr><td>PKCE verifier</td><td>Step 8; only its hash goes out</td><td>Step 17, by the provider</td>
+          <td>A stolen <code>code</code> (from a log, history or a browser extension) being traded by anyone who
+          doesn't have the verifier.</td></tr>
+        <tr><td><code>client_secret</code></td><td>When the client is registered at the provider</td>
+          <td>Step 17, by the provider</td><td>Another application posing as YardDog to trade codes.</td></tr>
+        <tr><td><code>redirect_uri</code></td><td>Registered at the provider</td><td>Steps 10 and 17, by the
+          provider</td><td>The code being sent to an address that isn't YardDog's.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="variants">
+  <p class="eyebrow">Variations</p>
+  <h2>Already signed in, failures, and logging out</h2>
+  <ul class="notes">
+    <li><strong>Already signed in at the provider.</strong> Steps 11 and 12 disappear. The provider recognizes
+      its own cookie and redirects straight back with a code, so the whole trip takes a fraction of a second. This
+      is the “single sign-on” part.</li>
+    <li><strong>The person cancels, or isn't allowed.</strong> The provider still redirects to the callback, but
+      with <code>?error=access_denied&amp;state=…</code> instead of a code. YardDog shows “The provider did not log
+      you in.” and writes the provider's reason to its log.</li>
+    <li><strong>Too slow, a second tab, or a restart.</strong> Pending logins live in YardDog's memory for 10
+      minutes. A callback whose <code>state</code> isn't there gets “The login was not started here, or took too
+      long. Try again.”</li>
+  </ul>
+  <figure>
+    <div class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  autonumber
+  actor B as Browser
+  participant Y as YardDog
+  participant P as Provider
+  B->>Y: POST /logout (with CSRF token)
+  Y->>Y: delete the app_login_session row, clear the cookie
+  alt provider's logout setting is "standard" or "auth0"
+    Y-->>B: 303 Location: provider end-session URL<br/>?client_id&post_logout_redirect_uri=/login
+    B->>P: GET end-session URL
+    P->>P: end the provider's own session
+    P-->>B: 302 Location: YardDog /login
+  else logout setting "none" (the default)
+    Y-->>B: 303 Location: /login
+    Note over B,P: still signed in at the provider: the next "Sign in with" skips its sign-in page
+  end
+</pre>
+    </div>
+    <figcaption>
+      Logging out is front channel only: YardDog never calls the provider to end the session. It just sends the
+      browser there when the provider is set up for it.
+    </figcaption>
+  </figure>
+</section>
+
+<section id="code">
+  <p class="eyebrow">Map to the code</p>
+  <h2>Which class does each step</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Steps</th><th>Code</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td class="step">1–2</td><td><code>LoginSessionGate.handle</code> (auth-http)</td><td>No login, page isn't public, so it
+          redirects to <code>/login?next=…</code>.</td></tr>
+        <tr><td class="step">3–4</td><td><code>LoginPage</code>, <code>ui/views/login.html</code></td><td>Renders
+          one link per provider in <code>auth.config.providers</code>.</td></tr>
+        <tr><td class="step">5–9</td><td><code>OidcRedirects.begin</code>, <code>OidcLoginFlow.begin</code> (auth-http),
+          <code>OidcProvider.begin</code></td>
+          <td><code>OidcProvider</code> discovers the provider once and caches it, makes state, nonce and PKCE,
+          and builds the URL. <code>OidcLoginFlow</code> stores it as a <code>PendingLoginRecord</code>, and
+          <code>OidcRedirects</code> redirects.</td></tr>
+        <tr><td class="step">10–14</td><td>The provider</td><td>Nothing on our side.</td></tr>
+        <tr><td class="step">15–16</td><td><code>OidcLoginFlow.finish</code> (auth-http)</td><td>Takes the pending login out by
+          <code>state</code> and checks provider and age. A provider <code>error</code> stops here.</td></tr>
+        <tr><td class="step">17–19</td><td><code>OidcProvider.finish</code></td><td>Uses
+          <code>openid-client</code>'s <code>authorizationCodeGrant</code> to exchange the code and check the
+          token, its signature included, then reads the claims into an <code>ExternalIdentity</code>.</td></tr>
+        <tr><td class="step">20</td><td><code>OidcAuthentication.login</code>,
+          <code>AuthService.createLoginSession</code></td><td>Finds or creates the user by issuer and subject, refreshes
+          their name and email, records the provider's groups, and makes the login.</td></tr>
+        <tr><td class="step">21</td><td><code>OidcLoginFlow.finish</code>, <code>SessionCookie.set</code> (auth-http),
+          <code>OidcRedirects.finish</code></td>
+          <td>Sets the cookie; <code>OidcRedirects</code> redirects to <code>next</code>.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="know">
+  <p class="eyebrow">Things to know</p>
+  <h2>Details that matter for YardDog and PackRat</h2>
+  <ul class="notes">
+    <li><strong>The ID token's signature is checked, though the standard doesn't require it.</strong>
+      <code>openid-client</code> 6 checks the claims (issuer, audience, expiry, nonce) but checks the signature
+      only when <code>enableNonRepudiationChecks</code> is turned on. The OIDC standard allows leaving it off for the
+      code flow, because the token arrives in YardDog's own HTTPS call to the issuer it discovered.
+      <code>OidcProvider</code> turns it on anyway, so that a token is trusted only if the provider's key signed it.
+      To check it, YardDog fetches the provider's public keys from the <code>jwks_uri</code> of its discovery
+      document. That's one more back-channel call at step 19, not drawn above, made the first time and again only
+      when a token names a key that YardDog hasn't seen.</li>
+    <li><strong>Pending logins are kept in the database.</strong> They can be finished after a restart or by another
+      YardDog instance, and are consumed once and removed after ten minutes.</li>
+    <li><strong>The client authenticates with <code>client_secret_post</code>.</strong> That's
+      <code>openid-client</code>'s default when it's given a secret: the secret goes in the form body of step 17.</li>
+    <li><strong>A user is matched on <code>(iss, sub)</code>, never on email.</strong> If the person's email changes
+      at the provider, they stay the same user. If someone else gets their old email, they don't take over the
+      account.</li>
+    <li><strong>The provider's groups belong to the login, not the user.</strong> They're saved on the
+      <code>app_login_session</code> row in step 20, so a change at the provider applies from the next sign-in.</li>
+    <li><strong>Local development over plain HTTP</strong> needs <code>isInsecureHttpAllowed</code> on the
+      provider, which lets <code>openid-client</code> talk to an <code>http://</code> issuer.</li>
+  </ul>
+</section>
+
+</div>

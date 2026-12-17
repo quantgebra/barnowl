@@ -1,0 +1,49 @@
+{
+  "name": "@quantgebra/barnowl-http",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "BarnOwl Express HTTP adapter: session cookies, LoginSessionGate, ApiKeyGate, RequestEntityManagers, and OIDC login redirects",
+  "exports": {
+    "./tests/*": "./tests/*",
+    "./*.ts": "./src/*.ts",
+    "./*.js": {
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
+    }
+  },
+  "publishConfig": {
+    "registry": "https://packrat.quantelligent.ai/npm/main/",
+    "exports": {
+      "./*.js": {
+        "types": "./dist/*.d.ts",
+        "default": "./dist/*.js"
+      },
+      "./*": {
+        "types": "./dist/*.d.ts",
+        "default": "./dist/*.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && node ../scripts/rewrite-dist-imports.mjs dist",
+    "prepack": "pnpm run build"
+  },
+  "dependencies": {
+    "@quantgebra/barnowl-auth": "workspace:*"
+  },
+  "devDependencies": {
+    "@mikro-orm/core": "^7.2.4",
+    "@types/express": "^5.0.6",
+    "@types/node": "^25.9.2",
+    "express": "^5.3.0",
+    "typescript": "^6.0.3"
+  },
+  "peerDependencies": {
+    "@mikro-orm/core": "^7.2.4",
+    "express": "^5.3.0"
+  }
+}

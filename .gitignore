@@ -1,0 +1,13 @@
+.env
+node_modules/
+npm-debug.log*
+/tmp
+/dist
+/barnowl-auth/dist
+/barnowl-http/dist
+/barnowl-rbac/dist
+.idea/
+.vscode/
+AGENTS.md
+reports/
+.DS_Store

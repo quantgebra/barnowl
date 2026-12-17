@@ -1,0 +1,50 @@
+{
+  "name": "@quantgebra/barnowl-auth",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "BarnOwl core authentication: users, provider groups, sessions, local passwords, OIDC providers, and API keys for MikroORM servers",
+  "exports": {
+    "./tests/*": "./tests/*",
+    "./*.ts": "./src/*.ts",
+    "./*.js": {
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
+    }
+  },
+  "publishConfig": {
+    "registry": "https://packrat.quantelligent.ai/npm/main/",
+    "exports": {
+      "./*.js": {
+        "types": "./dist/*.d.ts",
+        "default": "./dist/*.js"
+      },
+      "./*": {
+        "types": "./dist/*.d.ts",
+        "default": "./dist/*.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && node ../scripts/rewrite-dist-imports.mjs dist",
+    "prepack": "pnpm run build"
+  },
+  "dependencies": {
+    "@node-rs/argon2": "^2.2.2",
+    "openid-client": "^6.9.0",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@mikro-orm/core": "^7.2.4",
+    "@mikro-orm/postgresql": "^7.2.4",
+    "@mikro-orm/sqlite": "^7.2.4",
+    "@types/node": "^25.9.2",
+    "typescript": "^6.0.3"
+  },
+  "peerDependencies": {
+    "@mikro-orm/core": "^7.2.4"
+  }
+}
