@@ -1,14 +1,13 @@
 {
   "name": "barnowl",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "BarnOwl — authentication, local passwords, OIDC, API keys, Express gates, and RBAC roles for MikroORM servers",
   "scripts": {
     "build": "pnpm --filter @quantgebra/barnowl-auth run build && pnpm --filter @quantgebra/barnowl-http run build && pnpm --filter @quantgebra/barnowl-rbac run build",
     "check": "tsc --noEmit && depcruise barnowl-auth/src barnowl-http/src barnowl-rbac/src",
-    "test": "vitest run",
-    "publish:packrat": "bash scripts/publish-packrat.sh"
+    "test": "vitest run"
   },
   "devDependencies": {
     "@mikro-orm/core": "^7.2.4",

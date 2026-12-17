@@ -18,20 +18,12 @@ See [docs/auth.md](./docs/auth.md) for the full architecture and sequence diagra
 pnpm install
 pnpm run check   # tsc --noEmit + dependency-cruiser layer checks
 pnpm test        # vitest behavior suites (SQLite in-memory; set TEST_DATABASE_URL for Postgres)
-pnpm run build   # compile dist/ with .js declarations for publishing
+pnpm run build   # compile dist/ with .js declarations
 ```
 
-## Publishing to PackRat (`https://packrat.quantelligent.ai/npm/main/`)
+## CI Publishing (`https://packrat.quantelligent.ai/npm/main/`)
 
-Configure your PackRat API key (`publish:npm:main`) in `~/.config/packrat/credentials.env` (or `~/.npmrc`), then publish in dependency order:
+Packages are published **exclusively by GitHub Actions** ([.github/workflows/ci-and-publish.yaml](./.github/workflows/ci-and-publish.yaml)) using `scripts/ci-publish-packrat.mjs` (which refuses to run outside `GITHUB_ACTIONS=true`):
 
-```bash
-(
-  . ~/.config/packrat/credentials.env
-  pnpm config set --location project "//packrat.quantelligent.ai/npm/main/:_authToken" "$PACKRAT_API_KEY"
-  trap 'git checkout -- .npmrc' EXIT
-  pnpm run publish:packrat
-)
-```
-
-In CI, tagging `v*` (for example `v1.0.1`) or running `.github/workflows/ci-and-publish.yaml` with `PACKRAT_API_KEY` configured in GitHub Actions secrets publishes all three packages to PackRat.
+- Pushes to `main` stamp `${baseVersion}-${revCount}-${shortSha}` (for example `1.0.1-3-abc1234`); `v*` tags stamp the exact release version (`v1.0.1` -> `1.0.1`).
+- All three packages are staged inside a single PackRat transaction with `githubRepo` and `githubCommit` provenance attached and committed atomically using the `PACKRAT_API_KEY` GitHub Actions secret (`publish:npm:main`).
