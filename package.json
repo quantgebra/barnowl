@@ -8,7 +8,7 @@
     "build": "pnpm --filter @quantgebra/barnowl-auth run build && pnpm --filter @quantgebra/barnowl-http run build && pnpm --filter @quantgebra/barnowl-rbac run build",
     "check": "tsc --noEmit && depcruise barnowl-auth/src barnowl-http/src barnowl-rbac/src",
     "test": "vitest run",
-    "publish:packrat": "pnpm --filter @quantgebra/barnowl-auth publish --no-git-checks && pnpm --filter @quantgebra/barnowl-http publish --no-git-checks && pnpm --filter @quantgebra/barnowl-rbac publish --no-git-checks"
+    "publish:packrat": "bash scripts/publish-packrat.sh"
   },
   "devDependencies": {
     "@mikro-orm/core": "^7.2.4",
