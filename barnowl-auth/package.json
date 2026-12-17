@@ -3,6 +3,11 @@
   "version": "1.0.1",
   "type": "module",
   "description": "BarnOwl core authentication: users, provider groups, sessions, local passwords, OIDC providers, and API keys for MikroORM servers",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/quantgebra/barnowl.git",
+    "directory": "barnowl-auth"
+  },
   "exports": {
     "./tests/*": "./tests/*",
     "./*.ts": "./src/*.ts",

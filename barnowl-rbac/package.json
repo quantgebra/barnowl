@@ -3,6 +3,11 @@
   "version": "1.0.1",
   "type": "module",
   "description": "BarnOwl role-based access control: roles, user-role assignments, and OIDC provider group mappings on @quantgebra/barnowl-auth",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/quantgebra/barnowl.git",
+    "directory": "barnowl-rbac"
+  },
   "exports": {
     "./tests/*": "./tests/*",
     "./*.ts": "./src/*.ts",
