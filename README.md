@@ -21,9 +21,15 @@ pnpm test        # vitest behavior suites (SQLite in-memory; set TEST_DATABASE_U
 pnpm run build   # compile dist/ with .js declarations
 ```
 
-## CI Publishing (`https://packrat.quantelligent.ai/npm/main/`)
+## CI Publishing (`https://registry.npmjs.org/`)
 
-Packages are published **exclusively by GitHub Actions** ([.github/workflows/ci-and-publish.yaml](./.github/workflows/ci-and-publish.yaml)) using `scripts/ci-publish-packrat.mjs` (which refuses to run outside `GITHUB_ACTIONS=true`):
+Packages are published **exclusively by GitHub Actions** ([.github/workflows/ci-and-publish.yaml](./.github/workflows/ci-and-publish.yaml)) using [scripts/ci-publish-npm.mjs](./scripts/ci-publish-npm.mjs) (which refuses to run outside `GITHUB_ACTIONS=true`) with npm `--provenance` attestations:
 
-- Pushes to `main` stamp `${baseVersion}-${revCount}-${shortSha}` (for example `1.0.1-3-abc1234`); `v*` tags stamp the exact release version (`v1.0.1` -> `1.0.1`).
-- All three packages are staged inside a single PackRat transaction with `githubRepo` and `githubCommit` provenance attached and committed atomically using the `PACKRAT_API_KEY` GitHub Actions secret (`publish:npm:main`).
+- **Dev channel (`--tag dev`):** Pushes to `main` publish `${targetVersion}-dev.${revCount}.g${shortSha}` (automatically advancing patch if `v${baseVersion}` is already tagged, so dev snapshots always sort after released tags in SemVer).
+- **Prerelease channels (`--tag beta`, `--tag rc`, etc.):** Pushing a prerelease git tag such as `v1.1.0-beta.1` or `v1.1.0-rc.1` publishes under the matching npm `dist-tag` (`beta`, `rc`, etc.).
+- **Production channel (`--tag latest`):** Pushing a release git tag such as `v1.1.0` publishes `1.1.0` under `latest`.
+- **Authentication:** Uses `NPM_TOKEN` when the GitHub Actions secret is set (needed for the first publish that creates each package on npm), and falls back automatically to zero-secret GitHub Actions OIDC Trusted Publishing once configured on npmjs.com.
+
+## License
+
+Apache-2.0 — see [LICENSE](./LICENSE).

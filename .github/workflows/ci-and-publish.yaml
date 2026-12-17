@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   verify-and-publish:
@@ -43,8 +44,8 @@ jobs:
       - name: Build distributable packages
         run: pnpm run build
 
-      - name: Publish packages atomically to PackRat
-        if: github.event_name != 'pull_request'
+      - name: Publish packages to public npm
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         env:
-          PACKRAT_API_KEY: ${{ secrets.PACKRAT_API_KEY }}
-        run: node scripts/ci-publish-packrat.mjs
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: node scripts/ci-publish-npm.mjs

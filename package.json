@@ -2,6 +2,7 @@
   "name": "barnowl",
   "version": "1.0.1",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "description": "BarnOwl — authentication, local passwords, OIDC, API keys, Express gates, and RBAC roles for MikroORM servers",
   "scripts": {

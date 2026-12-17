@@ -1,6 +1,7 @@
 {
   "name": "@quantgebra/barnowl-http",
   "version": "1.0.1",
+  "license": "Apache-2.0",
   "type": "module",
   "description": "BarnOwl Express HTTP adapter: session cookies, LoginSessionGate, ApiKeyGate, RequestEntityManagers, and OIDC login redirects",
   "repository": {
@@ -17,6 +18,7 @@
     }
   },
   "publishConfig": {
+    "access": "public",
     "exports": {
       "./*.js": {
         "types": "./dist/*.d.ts",
@@ -30,6 +32,7 @@
   },
   "files": [
     "dist",
+    "LICENSE",
     "README.md"
   ],
   "scripts": {
