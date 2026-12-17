@@ -1,5 +1,6 @@
 import * as childProcess from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 
 const PACKRAT_ORIGIN = (process.env.PACKRAT_URL ?? "https://packrat.quantelligent.ai").replace(/\/+$/, "");
@@ -11,11 +12,17 @@ if (process.env.GITHUB_ACTIONS !== "true") {
     process.exit(1);
 }
 
-const apiKey = (process.env.PACKRAT_API_KEY ?? "").trim();
+const rawApiKey = (process.env.PACKRAT_API_KEY ?? "").trim();
+const apiKey = rawApiKey.startsWith("PACKRAT_API_KEY=")
+    ? rawApiKey.slice("PACKRAT_API_KEY=".length).trim()
+    : rawApiKey;
+
 if (apiKey === "") {
     console.error("::error::PACKRAT_API_KEY secret is required to publish to PackRat.");
     process.exit(1);
 }
+
+console.log(`::add-mask::${apiKey}`);
 
 function gitOutput(args) {
     return childProcess.execFileSync("git", args, { cwd: REPO_ROOT, encoding: "utf8" }).trim();
@@ -77,13 +84,21 @@ async function main() {
     const transaction = await packratJson("POST", "/transactions");
     const transactionId = transaction.id;
     const registryUrl = `${PACKRAT_ORIGIN}/transactions/${transactionId}/npm/main/`;
+    const originHost = PACKRAT_ORIGIN.replace(/^https?:\/\//, "");
     const transactionHostPath = registryUrl.replace(/^https?:\/\//, "");
     const mainHostPath = `${PACKRAT_ORIGIN}/npm/main/`.replace(/^https?:\/\//, "");
 
     console.log(`Opened PackRat transaction ${transactionId}`);
 
-    const projectNpmrcPath = path.join(REPO_ROOT, ".npmrc");
-    const originalNpmrc = fs.existsSync(projectNpmrcPath) ? fs.readFileSync(projectNpmrcPath, "utf8") : "";
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "barnowl-npmrc-"));
+    const tempNpmrc = path.join(tempDir, ".npmrc");
+    const npmrcContents = [
+        `@quantgebra:registry=${registryUrl}`,
+        `//${transactionHostPath}:_authToken=${apiKey}`,
+        `//${mainHostPath}:_authToken=${apiKey}`,
+        `//${originHost}/:_authToken=${apiKey}`,
+        "",
+    ].join("\n");
 
     try {
         if (githubRepoSlug !== "") {
@@ -93,16 +108,7 @@ async function main() {
             });
         }
 
-        fs.writeFileSync(
-            projectNpmrcPath,
-            [
-                `@quantgebra:registry=${registryUrl}`,
-                `//${transactionHostPath}:_authToken=${apiKey}`,
-                `//${mainHostPath}:_authToken=${apiKey}`,
-                "",
-            ].join("\n"),
-            { mode: 0o600 },
-        );
+        fs.writeFileSync(tempNpmrc, npmrcContents, { mode: 0o600 });
 
         for (const dir of PACKAGE_DIRS) {
             const pkgName = `@quantgebra/${dir}`;
@@ -113,6 +119,10 @@ async function main() {
                 {
                     cwd: REPO_ROOT,
                     stdio: "inherit",
+                    env: {
+                        ...process.env,
+                        NPM_CONFIG_USERCONFIG: tempNpmrc,
+                    },
                 },
             );
         }
@@ -126,7 +136,7 @@ async function main() {
         throw error;
     }
     finally {
-        fs.writeFileSync(projectNpmrcPath, originalNpmrc, "utf8");
+        fs.rmSync(tempDir, { recursive: true, force: true });
     }
 }
 
