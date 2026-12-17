@@ -17,7 +17,6 @@
     }
   },
   "publishConfig": {
-    "registry": "https://packrat.quantelligent.ai/npm/main/",
     "exports": {
       "./*.js": {
         "types": "./dist/*.d.ts",

@@ -1,6 +1,5 @@
 import * as childProcess from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 
 const PACKRAT_ORIGIN = (process.env.PACKRAT_URL ?? "https://packrat.quantelligent.ai").replace(/\/+$/, "");
@@ -78,12 +77,13 @@ async function main() {
     const transaction = await packratJson("POST", "/transactions");
     const transactionId = transaction.id;
     const registryUrl = `${PACKRAT_ORIGIN}/transactions/${transactionId}/npm/main/`;
-    const registryHostPath = registryUrl.replace(/^https?:\/\//, "");
+    const transactionHostPath = registryUrl.replace(/^https?:\/\//, "");
+    const mainHostPath = `${PACKRAT_ORIGIN}/npm/main/`.replace(/^https?:\/\//, "");
 
     console.log(`Opened PackRat transaction ${transactionId}`);
 
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "barnowl-npmrc-"));
-    const tempNpmrc = path.join(tempDir, ".npmrc");
+    const projectNpmrcPath = path.join(REPO_ROOT, ".npmrc");
+    const originalNpmrc = fs.existsSync(projectNpmrcPath) ? fs.readFileSync(projectNpmrcPath, "utf8") : "";
 
     try {
         if (githubRepoSlug !== "") {
@@ -94,10 +94,11 @@ async function main() {
         }
 
         fs.writeFileSync(
-            tempNpmrc,
+            projectNpmrcPath,
             [
                 `@quantgebra:registry=${registryUrl}`,
-                `//${registryHostPath}:_authToken=${apiKey}`,
+                `//${transactionHostPath}:_authToken=${apiKey}`,
+                `//${mainHostPath}:_authToken=${apiKey}`,
                 "",
             ].join("\n"),
             { mode: 0o600 },
@@ -112,10 +113,6 @@ async function main() {
                 {
                     cwd: REPO_ROOT,
                     stdio: "inherit",
-                    env: {
-                        ...process.env,
-                        NPM_CONFIG_USERCONFIG: tempNpmrc,
-                    },
                 },
             );
         }
@@ -129,7 +126,7 @@ async function main() {
         throw error;
     }
     finally {
-        fs.rmSync(tempDir, { recursive: true, force: true });
+        fs.writeFileSync(projectNpmrcPath, originalNpmrc, "utf8");
     }
 }
 
