@@ -6,7 +6,7 @@
   "description": "BarnOwl Express HTTP adapter: session cookies, LoginSessionGate, ApiKeyGate, RequestEntityManagers, and OIDC login redirects",
   "repository": {
     "type": "git",
-    "url": "https://github.com/quantgebra/barnowl.git",
+    "url": "https://github.com/quantgebra/barnowl-ts.git",
     "directory": "barnowl-http"
   },
   "exports": {
