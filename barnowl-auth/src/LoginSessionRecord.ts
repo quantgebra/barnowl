@@ -262,7 +262,10 @@ export const LoginSessionRecordSchema: EntitySchema<LoginSessionRecord> =
             },
             csrfToken: { type: "string" },
             createdAt: { type: "Date" },
-            expiresAt: { type: "Date" },
+            expiresAt: {
+                type: "Date",
+                index: true,
+            },
             address: {
                 type: "string",
                 nullable: true,

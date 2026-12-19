@@ -9,8 +9,14 @@ import { ApiKeyAuthentication } from "@quantgebra/barnowl-auth/apikey/ApiKeyAuth
 import { ApiKeyRecord } from "@quantgebra/barnowl-auth/apikey/ApiKeyRecord.ts";
 import type { NewApiKey } from "@quantgebra/barnowl-auth/apikey/ApiKeyAuthentication.ts";
 import { OidcProviderRecord } from "@quantgebra/barnowl-auth/oidc/OidcProviderRecord.ts";
+import { OidcProviders } from "@quantgebra/barnowl-auth/oidc/OidcProviders.ts";
+import { OidcSettings } from "@quantgebra/barnowl-auth/oidc/OidcSettings.ts";
 import { PendingLoginRecord } from "@quantgebra/barnowl-auth/oidc/PendingLoginRecord.ts";
-import type { OidcProviderJsonType, OidcProviderSettings } from "@quantgebra/barnowl-auth/oidc/OidcProviderSettings.ts";
+import type {
+    OidcProviderJsonType,
+    OidcProviderOption,
+    OidcProviderSettings,
+} from "@quantgebra/barnowl-auth/oidc/OidcProviderSettings.ts";
 import { UserRecord } from "@quantgebra/barnowl-auth/UserRecord.ts";
 import { TestDatabase } from "@quantgebra/barnowl-auth/tests/support/TestDatabase.ts";
 import * as testUsersModule from "@quantgebra/barnowl-auth/tests/support/TestUsers.ts";
@@ -90,10 +96,36 @@ test("a provider, its secret, and its sessions are cleaned up when removed", asy
     try {
         const firstWorld: World = openOn(database);
         const authService: AuthService = new AuthService(60);
+        const providers: OidcProviders = new OidcProviders();
+        const oidcSettings: OidcSettings = new OidcSettings(providers);
 
+        await assert.rejects(
+            inTransaction(
+                firstWorld,
+                (entityManager: EntityManager) => oidcSettings.addProvider(entityManager, providerJson("idp"), "   "),
+            ),
+            /Enter the client secret/,
+        );
         await inTransaction(firstWorld, async (entityManager: EntityManager): Promise<void> => {
-            OidcProviderRecord.create(entityManager, providerJson("idp")).keepSecret("s3cret-of-the-provider");
+            await oidcSettings.addProvider(entityManager, providerJson("idp"), "s3cret-of-the-provider");
         });
+        await assert.rejects(
+            inTransaction(
+                firstWorld,
+                (entityManager: EntityManager) => oidcSettings.addProvider(entityManager, providerJson("idp"), "other"),
+            ),
+            /already a provider named "idp"/,
+        );
+
+        const options: OidcProviderOption[] = await inTransaction(
+            firstWorld,
+            (entityManager: EntityManager) => OidcProviderRecord.listOptions(entityManager),
+        );
+
+        assert.equal(options.length, 1);
+        assert.equal(options[0]?.name, "idp");
+        assert.equal(options[0]?.label, "Login with idp");
+        assert.equal("clientSecret" in (options[0] ?? {}), false);
 
         const worldAgain: World = openOn(database);
         const keptOidcProviderRecord: OidcProviderRecord | null = await inTransaction(

@@ -19,6 +19,8 @@ export type ApiKeyGateSettings<TActor> = {
     actorOf: (entityManager: EntityManager, user: UserRecord, key: ApiKeyRecord) => Promise<TActor>;
     // whether the person may use the api
     canEnter: (actor: TActor) => boolean;
+    // optional canonical external base URL (e.g. "https://api.example.com") checked against Origin on mutating calls
+    baseUrl?: string | null;
 };
 
 // =====================================================================================================================
@@ -66,7 +68,7 @@ export class ApiKeyGate<TActor> {
         next: express.NextFunction,
     ): Promise<void> {
         const userAndActor: UserAndActor<TActor> | null = await this.recognize(request, response);
-        const doesChangeSomething: boolean = request.method !== "GET" && request.method !== "HEAD";
+        const doesChangeSomething: boolean = !requestOriginModule.isSafeMethod(request.method);
         let isForged: boolean = false;
 
         userLoginSessionAndActorsModule.attachUserAndActor(response, userAndActor);
@@ -151,7 +153,8 @@ export class ApiKeyGate<TActor> {
     // whether a request that changes something has no Origin of another server
     private doesComeFromOurServer(request: express.Request): boolean {
         const origin: string | undefined = request.headers.origin;
-        const result: boolean = origin === undefined || origin === requestOriginModule.originOf(request);
+        const expectedOrigin: string = requestOriginModule.originOf(request, this.settings.baseUrl);
+        const result: boolean = origin === undefined || origin === expectedOrigin;
 
         return result;
     }

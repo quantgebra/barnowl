@@ -245,7 +245,7 @@ export class LocalAuthentication {
         }
 
         const user: UserRecord = this.saveNewLocalUser(entityManager, username, request.displayName);
-        const link: InviteLink = this.createLink(entityManager, user, creator, "invite");
+        const link: InviteLink = await this.createLink(entityManager, user, creator, "invite");
         const result: UserAndInviteLink = {
             user,
             link,
@@ -303,7 +303,7 @@ export class LocalAuthentication {
             result = {
                 kind: "link",
                 user: pendingUser,
-                link: this.createLink(entityManager, pendingUser, null, "reset"),
+                link: await this.createLink(entityManager, pendingUser, null, "reset"),
             };
         }
 
@@ -325,7 +325,7 @@ export class LocalAuthentication {
             throw new AuthError("invalid_request", "Only accounts of this server have passwords to reset.");
         }
 
-        const result: InviteLink = this.createLink(entityManager, user, creator, "reset");
+        const result: InviteLink = await this.createLink(entityManager, user, creator, "reset");
 
         return result;
     }
@@ -503,10 +503,10 @@ export class LocalAuthentication {
         addressKey: string,
     ): void {
         const now: Date = new Date();
-        const nowMilliseconds: number = now.getTime();
+        const throttleNow: number = LoginThrottle.monotonicNow();
 
-        this.throttle.recordFailure(userKey, nowMilliseconds);
-        this.throttle.recordFailure(addressKey, nowMilliseconds);
+        this.throttle.recordFailure(userKey, throttleNow);
+        this.throttle.recordFailure(addressKey, throttleNow);
 
         AuthEventRecord.create(
             entityManager,
@@ -522,7 +522,7 @@ export class LocalAuthentication {
             },
         );
 
-        if (this.throttle.secondsLocked(userKey, nowMilliseconds) > 0) {
+        if (this.throttle.secondsLocked(userKey, throttleNow) > 0) {
             AuthEventRecord.create(
                 entityManager,
                 {
@@ -538,7 +538,7 @@ export class LocalAuthentication {
             );
         }
 
-        if (this.throttle.secondsLocked(addressKey, nowMilliseconds) > 0) {
+        if (this.throttle.secondsLocked(addressKey, throttleNow) > 0) {
             AuthEventRecord.create(
                 entityManager,
                 {
@@ -578,17 +578,18 @@ export class LocalAuthentication {
 
     // -----------------------------------------------------------------------------------------------------------------
     // makes the link for a person to choose their password with, and records it with the hash of its secret only
-    private createLink(
+    private async createLink(
         entityManager: EntityManager,
         user: UserRecord,
         creator: UserRecord | null,
         purpose: "invite" | "reset",
-    ): InviteLink {
+    ): Promise<InviteLink> {
         const token: string = tokenSecretsModule.newToken();
         const hours: number = purpose === "reset" ? RESET_HOURS : INVITE_HOURS;
         const now: Date = new Date();
         const expiresAt: Date = new Date(now.getTime() + hours * 3600 * 1000);
 
+        await InviteRecord.deleteExpired(entityManager, now);
         InviteRecord.create(
             entityManager,
             {

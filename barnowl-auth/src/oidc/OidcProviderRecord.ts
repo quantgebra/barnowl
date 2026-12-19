@@ -1,12 +1,18 @@
 import * as crypto from "node:crypto";
 import type { EntityManager } from "@mikro-orm/core";
 import { EntitySchema } from "@mikro-orm/core";
+import { AuthError } from "../AuthError.ts";
 import { AuthEventRecord } from "../AuthEventRecord.ts";
 import { LoginSessionRecord } from "../LoginSessionRecord.ts";
 import { ProviderGroupRecord } from "../ProviderGroupRecord.ts";
 import { UserRecord } from "../UserRecord.ts";
 import { PendingLoginRecord } from "./PendingLoginRecord.ts";
-import type { OidcProviderJsonType, OidcProviderSettings } from "./OidcProviderSettings.ts";
+import * as oidcProviderSettingsModule from "./OidcProviderSettings.ts";
+import type {
+    OidcProviderJsonType,
+    OidcProviderOption,
+    OidcProviderSettings,
+} from "./OidcProviderSettings.ts";
 
 // =====================================================================================================================
 // the stored settings of one OIDC provider that people can log in through: how to reach it and be known to it, where
@@ -25,6 +31,10 @@ export class OidcProviderRecord {
         provider: OidcProviderJsonType,
         actingUser: UserRecord | null = null,
     ): OidcProviderRecord {
+        if (oidcProviderSettingsModule.isReservedProviderName(provider.name)) {
+            throw new AuthError("invalid_request", `"${provider.name}" is not a name a provider can have.`);
+        }
+
         const result: OidcProviderRecord = new OidcProviderRecord(crypto.randomUUID(), provider.name);
 
         result.applySettings(provider);
@@ -52,6 +62,15 @@ export class OidcProviderRecord {
             {},
             { orderBy: { name: "asc" } },
         );
+
+        return result;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // secret-free public sign-in options for every configured provider, ordered by name
+    public static async listOptions(entityManager: EntityManager): Promise<OidcProviderOption[]> {
+        const records: OidcProviderRecord[] = await OidcProviderRecord.listAll(entityManager);
+        const result: OidcProviderOption[] = records.map((record) => record.toOption());
 
         return result;
     }
@@ -191,10 +210,45 @@ export class OidcProviderRecord {
     }
 
     // -----------------------------------------------------------------------------------------------------------------
+    // secret-free public sign-in button metadata for this provider
+    public toOption(): OidcProviderOption {
+        const result: OidcProviderOption = {
+            id: this.id,
+            name: this.name,
+            label: this.label,
+        };
+
+        return result;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // the provider document as written by administrators, without its secret
+    public toJson(): OidcProviderJsonType {
+        const result: OidcProviderJsonType = {
+            name: this.name,
+            label: this.label,
+            issuer: this.issuer,
+            clientId: this.clientId,
+            scopes: [...this.scopes],
+            authorizeParameters: { ...this.authorizeParameters },
+            claims: {
+                groups: this.claimGroups,
+                username: this.claimUsername,
+                name: this.claimName,
+                email: this.claimEmail,
+            },
+            logout: this.logout,
+            isInsecureHttpAllowed: this.isInsecureHttpAllowed,
+        };
+
+        return result;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
     // the provider that the record stands for, as the server uses it, with its secret
     public toSettings(): OidcProviderSettings {
         const result: OidcProviderSettings = {
-            ...this.toProvider(),
+            ...this.toJson(),
             id: this.id,
             clientSecret: this.clientSecret,
         };
@@ -216,29 +270,6 @@ export class OidcProviderRecord {
         this.claimEmail = provider.claims.email;
         this.logout = provider.logout;
         this.isInsecureHttpAllowed = provider.isInsecureHttpAllowed;
-    }
-
-    // -----------------------------------------------------------------------------------------------------------------
-    // the provider that the record stands for, as it is written, without its secret
-    private toProvider(): OidcProviderJsonType {
-        const result: OidcProviderJsonType = {
-            name: this.name,
-            label: this.label,
-            issuer: this.issuer,
-            clientId: this.clientId,
-            scopes: [...this.scopes],
-            authorizeParameters: { ...this.authorizeParameters },
-            claims: {
-                groups: this.claimGroups,
-                username: this.claimUsername,
-                name: this.claimName,
-                email: this.claimEmail,
-            },
-            logout: this.logout,
-            isInsecureHttpAllowed: this.isInsecureHttpAllowed,
-        };
-
-        return result;
     }
 }
 

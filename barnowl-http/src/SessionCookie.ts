@@ -12,7 +12,7 @@ export type SessionCookieSettings = {
 // =====================================================================================================================
 // the cookie that carries the secret of a login, under the name that the server gives it. The page's scripts cannot
 // read it, other sites cannot make the browser send it along with a form they submit, its Secure attribute comes from
-// a server-level startup setting rather than request headers, and it ends when the login does.
+// a server-level startup setting rather than request headers, and its maxAge reflects the session's remaining lifetime.
 export class SessionCookie {
 
     // =================================================================================================================
@@ -52,8 +52,10 @@ export class SessionCookie {
     }
 
     // -----------------------------------------------------------------------------------------------------------------
-    // puts the secret of the login in the cookie
-    public set(response: express.Response, loginSession: LoginSessionRecord): void {
+    // puts the secret of the login in the cookie, expiring when the login session expires relative to now
+    public set(response: express.Response, loginSession: LoginSessionRecord, now: Date = new Date()): void {
+        const remainingMilliseconds: number = Math.max(0, loginSession.expiresAt.getTime() - now.getTime());
+
         response.cookie(
             this.name,
             loginSession.token,
@@ -62,7 +64,7 @@ export class SessionCookie {
                 sameSite: "lax",
                 secure: this.isSecure,
                 path: "/",
-                maxAge: loginSession.expiresAt.getTime() - loginSession.createdAt.getTime(),
+                maxAge: remainingMilliseconds,
             },
         );
     }

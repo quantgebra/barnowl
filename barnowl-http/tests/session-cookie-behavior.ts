@@ -65,6 +65,7 @@ test("SessionCookie sets Secure from startup settings rather than sniffing reque
     const secureCookie: SessionCookie = new SessionCookie("prod_session");
     const localCookie: SessionCookie = new SessionCookie("dev_session", { isInsecureHttpAllowed: true });
     const createdAt: Date = new Date("2026-12-18T00:00:00.000Z");
+    const quarterPast: Date = new Date("2026-12-18T00:15:00.000Z");
     const expiresAt: Date = new Date("2026-12-18T01:00:00.000Z");
     const loginSession: LoginSessionRecord = new LoginSessionRecord({
         token: "raw-cookie-secret",
@@ -79,15 +80,15 @@ test("SessionCookie sets Secure from startup settings rather than sniffing reque
     const prodRecorder: { response: express.Response; calls: CookieCall[] } = createCookieRecorder();
     const devRecorder: { response: express.Response; calls: CookieCall[] } = createCookieRecorder();
 
-    secureCookie.set(prodRecorder.response, loginSession);
+    secureCookie.set(prodRecorder.response, loginSession, quarterPast);
     secureCookie.clear(prodRecorder.response);
-    localCookie.set(devRecorder.response, loginSession);
+    localCookie.set(devRecorder.response, loginSession, quarterPast);
     localCookie.clear(devRecorder.response);
 
     assert.equal(prodRecorder.calls[0]?.options.secure, true);
     assert.equal(prodRecorder.calls[0]?.options.httpOnly, true);
     assert.equal(prodRecorder.calls[0]?.options.sameSite, "lax");
-    assert.equal(prodRecorder.calls[0]?.options.maxAge, 3_600_000);
+    assert.equal(prodRecorder.calls[0]?.options.maxAge, 45 * 60 * 1000);
     assert.equal(prodRecorder.calls[1]?.options.secure, true);
     assert.equal(devRecorder.calls[0]?.options.secure, false);
     assert.equal(devRecorder.calls[1]?.options.secure, false);
@@ -105,10 +106,19 @@ test("RequestOrigin respects Express protocol/host and sanitizes redirect next p
     } as unknown as express.Request;
 
     assert.equal(requestOriginModule.originOf(untrustedProxyRequest), "http://internal.example.test:8080");
+    assert.equal(
+        requestOriginModule.originOf(untrustedProxyRequest, "https://canonical.example.test/app"),
+        "https://canonical.example.test",
+    );
+    assert.equal(requestOriginModule.isSafeMethod("GET"), true);
+    assert.equal(requestOriginModule.isSafeMethod("HEAD"), true);
+    assert.equal(requestOriginModule.isSafeMethod("OPTIONS"), true);
+    assert.equal(requestOriginModule.isSafeMethod("POST"), false);
     assert.equal(requestOriginModule.sanitizeNextPath("/deployments?env=prod"), "/deployments?env=prod");
     assert.equal(requestOriginModule.sanitizeNextPath("//evil.example.test/phish"), "/");
     assert.equal(requestOriginModule.sanitizeNextPath("/\\evil.example.test"), "/");
     assert.equal(requestOriginModule.sanitizeNextPath("https://evil.example.test"), "/");
     assert.equal(requestOriginModule.sanitizeNextPath("/bad\r\nheader"), "/");
+    assert.equal(requestOriginModule.sanitizeNextPath("/bad\u007fdel"), "/");
     assert.equal(requestOriginModule.sanitizeNextPath(undefined), "/");
 });

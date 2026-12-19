@@ -32,6 +32,8 @@ export type LoginSessionGateSettings<TActor> = {
     isAdministrator: (actor: TActor) => boolean;
     // the page that says that a request is refused, null for a server without pages, which answers with json
     renderRefusal: ((status: number, error: string) => string) | null;
+    // optional canonical external base URL (e.g. "https://app.example.com") checked against Origin on mutating calls
+    baseUrl?: string | null;
 };
 
 // =====================================================================================================================
@@ -120,7 +122,7 @@ export class LoginSessionGate<TActor> {
             response,
         );
         const isPublicPath: boolean = this.isPublic(request.path);
-        const doesChangeSomething: boolean = request.method !== "GET" && request.method !== "HEAD";
+        const doesChangeSomething: boolean = !requestOriginModule.isSafeMethod(request.method);
         let isForged: boolean = false;
 
         userLoginSessionAndActorsModule.attachUserLoginSessionAndActor(response, userLoginSessionAndActor);
@@ -233,7 +235,8 @@ export class LoginSessionGate<TActor> {
         isTokenNeeded: boolean,
     ): boolean {
         const origin: string | undefined = request.headers.origin;
-        const doesOriginFit: boolean = origin === undefined || origin === requestOriginModule.originOf(request);
+        const expectedOrigin: string = requestOriginModule.originOf(request, this.settings.baseUrl);
+        const doesOriginFit: boolean = origin === undefined || origin === expectedOrigin;
         let doesTokenFit: boolean = true;
 
         if (isTokenNeeded && userLoginSessionAndActor !== null) {

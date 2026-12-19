@@ -94,7 +94,17 @@ function throttleEvictsExpiredKeysAndCapsMemory(): void {
     throttle.recordFailure("user:slow", afterWindow);
     assert.equal(throttle.secondsLocked("user:slow", afterWindow), 0);
 
-    // a spray of distinct usernames never grows tracked keys beyond maximumTrackedKeyCount
+    // a spray of distinct usernames (including oversized keys) never grows tracked keys beyond maximumTrackedKeyCount
+    const hugeUserKey: string = `user:${"a".repeat(20_000)}`;
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+        throttle.recordFailure(hugeUserKey, afterWindow);
+    }
+
+    assert.equal(throttle.secondsLocked(hugeUserKey, afterWindow), 900);
+    throttle.recordSuccess(hugeUserKey);
+    assert.equal(throttle.secondsLocked(hugeUserKey, afterWindow), 0);
+
     for (let index = 0; index < 100; index++) {
         throttle.recordFailure(`user:spray-${index}`, afterWindow);
     }

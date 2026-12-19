@@ -177,7 +177,7 @@ export class ApiKeyAuthentication {
     // the name of a key as it is kept: trimmed, and an error when it is empty, too long or has control characters
     private checkedName(name: string): string {
         const result: string = name.trim();
-        const hasControlCharacters: boolean = /[\u0000-\u001f]/.test(result);
+        const hasControlCharacters: boolean = /[\u0000-\u001f\u007f]/.test(result);
         const isLengthRight: boolean = result.length > 0 && result.length <= ApiKeyAuthentication.MAXIMUM_NAME_LENGTH;
 
         if (!isLengthRight || hasControlCharacters) {

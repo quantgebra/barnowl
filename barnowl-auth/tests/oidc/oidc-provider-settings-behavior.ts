@@ -79,6 +79,9 @@ function aProviderWithAMistakeIsRefused(): void {
     };
 
     refuse({ ...provider, name: "Bad Name" }, /Invalid provider: name/);
+    refuse({ ...provider, name: "local" }, /reserved/);
+    refuse({ ...provider, name: "service" }, /reserved/);
+    refuse({ ...provider, name: "api-key" }, /reserved/);
     refuse({ ...provider, issuer: "not an address" }, /issuer/);
     refuse({ ...provider, unknown: 1 }, /Unrecognized key: "unknown"/);
 

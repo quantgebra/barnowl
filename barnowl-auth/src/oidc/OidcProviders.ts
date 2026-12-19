@@ -1,10 +1,11 @@
 import type { EntityManager } from "@mikro-orm/core";
+import * as tokenSecretsModule from "../TokenSecrets.ts";
 import { OidcProvider } from "./OidcProvider.ts";
 import { OidcProviderRecord } from "./OidcProviderRecord.ts";
 import type { OidcProviderSettings } from "./OidcProviderSettings.ts";
 
 // =====================================================================================================================
-// a cached OidcProvider instance paired with its database id and settings fingerprint
+// a cached OidcProvider instance paired with its database id and secret-hashed settings fingerprint
 type CachedOidcProvider = {
     provider: OidcProvider;
     providerId: string;
@@ -21,6 +22,19 @@ export class OidcProviders {
     // =================================================================================================================
     // CLASS
     // =================================================================================================================
+    // -----------------------------------------------------------------------------------------------------------------
+    // builds a comparison fingerprint for provider settings without holding raw clientSecret in the serialized text
+    private static fingerprintOf(settings: OidcProviderSettings): string {
+        const secretDigest: string | null = settings.clientSecret === null
+            ? null
+            : tokenSecretsModule.hashToken(settings.clientSecret);
+        const result: string = JSON.stringify({
+            ...settings,
+            clientSecret: secretDigest,
+        });
+
+        return result;
+    }
 
     // =================================================================================================================
     // INSTANCE
@@ -36,7 +50,7 @@ export class OidcProviders {
         const settings: OidcProviderSettings | undefined = record?.toSettings();
 
         if (settings === undefined) {
-            this.madeProviders.delete(name);
+            this.forget(name);
         }
 
         const result: OidcProvider | undefined = this.providerOf(settings);
@@ -61,12 +75,18 @@ export class OidcProviders {
     }
 
     // -----------------------------------------------------------------------------------------------------------------
+    // immediately evicts any cached OidcProvider instance for the given provider name
+    public forget(name: string): void {
+        this.madeProviders.delete(name);
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
     // the provider that the settings make, the one that was made before while they have not changed
     private providerOf(settings: OidcProviderSettings | undefined): OidcProvider | undefined {
         let result: OidcProvider | undefined = undefined;
 
         if (settings !== undefined) {
-            const fingerprint: string = JSON.stringify(settings);
+            const fingerprint: string = OidcProviders.fingerprintOf(settings);
             const madeProvider: CachedOidcProvider | undefined = this.madeProviders.get(settings.name);
 
             if (madeProvider !== undefined && madeProvider.fingerprint === fingerprint) {

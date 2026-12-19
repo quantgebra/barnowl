@@ -85,6 +85,8 @@ export class PendingLoginRecord {
     public readonly nonce: string;
     // the secret that proves this server made the authorization request
     public readonly verifier: string;
+    // the exact redirect_uri sent to the authorization endpoint when the login was started
+    public readonly redirectUri: string;
     // where to send the person after the login
     public readonly nextPath: string;
     // when the pending login stops working
@@ -96,18 +98,25 @@ export class PendingLoginRecord {
         this.providerId = input.providerId;
         this.nonce = input.pendingLogin.nonce;
         this.verifier = input.pendingLogin.verifier;
+        this.redirectUri = input.pendingLogin.redirectUri ?? "";
         this.nextPath = input.nextPath;
         this.expiresAt = input.expiresAt;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
-    // the proof that the OIDC protocol needs to finish the login
+    // the proof and redirect URI that the OIDC protocol needs to finish the login
     public toPendingLogin(): PendingLogin {
-        return {
+        const result: PendingLogin = {
             state: this.state,
             nonce: this.nonce,
             verifier: this.verifier,
         };
+
+        if (this.redirectUri !== "") {
+            result.redirectUri = this.redirectUri;
+        }
+
+        return result;
     }
 }
 
@@ -128,7 +137,14 @@ export const PendingLoginRecordSchema: EntitySchema<PendingLoginRecord> =
             },
             nonce: { type: "string" },
             verifier: { type: "text" },
+            redirectUri: {
+                type: "text",
+                default: "",
+            },
             nextPath: { type: "text" },
-            expiresAt: { type: "Date" },
+            expiresAt: {
+                type: "Date",
+                index: true,
+            },
         },
     });

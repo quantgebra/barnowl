@@ -8,7 +8,9 @@ import { OidcAuthentication } from "@quantgebra/barnowl-auth/oidc/OidcAuthentica
 import type { LoginStart, OidcProvider, PendingLogin } from "@quantgebra/barnowl-auth/oidc/OidcProvider.ts";
 import type { OidcProviderSettings } from "@quantgebra/barnowl-auth/oidc/OidcProviderSettings.ts";
 import type { OidcProviders } from "@quantgebra/barnowl-auth/oidc/OidcProviders.ts";
+import { UserRecord } from "@quantgebra/barnowl-auth/UserRecord.ts";
 import { TestDatabase } from "@quantgebra/barnowl-auth/tests/support/TestDatabase.ts";
+import * as testUsersModule from "@quantgebra/barnowl-auth/tests/support/TestUsers.ts";
 import { OidcLoginFlow } from "@quantgebra/barnowl-http/OidcLoginFlow.ts";
 import type { OidcLoginOutcome } from "@quantgebra/barnowl-http/OidcLoginFlow.ts";
 import * as requestEntityManagersModule from "@quantgebra/barnowl-http/RequestEntityManagers.ts";
@@ -30,6 +32,7 @@ function createStubProvider(
                     state,
                     nonce: "nonce-123",
                     verifier: "verifier-123",
+                    redirectUri,
                 },
             };
         },
@@ -59,7 +62,7 @@ function createResponseWithEntityManager(
     return response;
 }
 
-test("OidcLoginFlow sanitizes nextPath, consumes state once, preserves raw callback query, and supports inspect", async () => {
+test("OidcLoginFlow handles baseUrl, errorCodes (expired, cancelled, disabled), raw query, and inspect", async () => {
     const database: TestDatabase = await TestDatabase.open();
 
     try {
@@ -87,6 +90,7 @@ test("OidcLoginFlow sanitizes nextPath, consumes state once, preserves raw callb
         };
         let nextStateCounter: number = 0;
         let lastReceivedCallbackUrl: string = "";
+        let lastReceivedRedirectUri: string | undefined = undefined;
 
         const stubProviders: Partial<OidcProviders> = {
             async find(_em: EntityManager, name: string): Promise<OidcProvider | undefined> {
@@ -100,8 +104,9 @@ test("OidcLoginFlow sanitizes nextPath, consumes state once, preserves raw callb
                 return createStubProvider(
                     providerSettings,
                     generatedState,
-                    async (callbackUrl: string): Promise<ExternalIdentity> => {
+                    async (callbackUrl: string, pending: PendingLogin): Promise<ExternalIdentity> => {
                         lastReceivedCallbackUrl = callbackUrl;
+                        lastReceivedRedirectUri = pending.redirectUri;
 
                         return {
                             issuer: providerSettings.issuer,
@@ -121,20 +126,20 @@ test("OidcLoginFlow sanitizes nextPath, consumes state once, preserves raw callb
             oidcAuthentication,
             sessionCookie,
             "/auth/oidc/",
+            "https://public.example.test",
         );
 
         const beginRequest: express.Request = {
-            protocol: "https",
-            host: "app.example.test",
+            protocol: "http",
+            host: "internal:8080",
             ip: "10.9.0.1",
             headers: {
-                host: "app.example.test",
+                host: "internal:8080",
                 "user-agent": "OIDCTest/1.0",
             },
         } as unknown as express.Request;
         const cookiesSet: string[] = [];
 
-        // unknown provider returns null
         assert.equal(
             await flow.begin(
                 beginRequest,
@@ -154,19 +159,19 @@ test("OidcLoginFlow sanitizes nextPath, consumes state once, preserves raw callb
         );
 
         assert.ok(authorizeUrl !== null);
-        assert.match(authorizeUrl, /state=state-1/);
+        const firstState: string = new URL(authorizeUrl).searchParams.get("state") ?? "";
 
         const callbackRequest: express.Request = {
-            protocol: "https",
-            host: "app.example.test",
+            protocol: "http",
+            host: "internal:8080",
             ip: "10.9.0.1",
-            originalUrl: "/auth/oidc/okta/callback?code=code%2B1&state=state-1",
+            originalUrl: `/auth/oidc/okta/callback?code=code%2B1&state=${firstState}`,
             query: {
                 code: "code+1",
-                state: "state-1",
+                state: firstState,
             },
             headers: {
-                host: "app.example.test",
+                host: "internal:8080",
                 "user-agent": "OIDCTest/1.0",
             },
         } as unknown as express.Request;
@@ -183,11 +188,12 @@ test("OidcLoginFlow sanitizes nextPath, consumes state once, preserves raw callb
         });
         assert.equal(
             lastReceivedCallbackUrl,
-            "https://app.example.test/auth/oidc/okta/callback?code=code%2B1&state=state-1",
+            `https://public.example.test/auth/oidc/okta/callback?code=code%2B1&state=${firstState}`,
         );
+        assert.equal(lastReceivedRedirectUri, "https://public.example.test/auth/oidc/okta/callback");
         assert.equal(cookiesSet.length, 1);
 
-        // replaying the same state is rejected
+        // replaying the same state returns errorCode: "expired"
         const replayOutcome: OidcLoginOutcome = await flow.finish(
             callbackRequest,
             createResponseWithEntityManager(entityManager, cookiesSet),
@@ -196,7 +202,83 @@ test("OidcLoginFlow sanitizes nextPath, consumes state once, preserves raw callb
 
         assert.equal(replayOutcome.kind, "failed");
 
-        // dry-run beginInspect verifies claims without setting a session cookie
+        if (replayOutcome.kind === "failed") {
+            assert.equal(replayOutcome.errorCode, "expired");
+        }
+
+        // provider error=access_denied returns errorCode: "cancelled" and preserves sanitized nextPath
+        const cancelAuthorizeUrl: string | null = await flow.begin(
+            beginRequest,
+            createResponseWithEntityManager(entityManager, cookiesSet),
+            "okta",
+            "/deployments",
+        );
+
+        assert.ok(cancelAuthorizeUrl !== null);
+        const cancelState: string = new URL(cancelAuthorizeUrl).searchParams.get("state") ?? "";
+        const cancelOutcome: OidcLoginOutcome = await flow.finish(
+            {
+                ...callbackRequest,
+                originalUrl: `/auth/oidc/okta/callback?error=access_denied&state=${cancelState}`,
+                query: {
+                    error: "access_denied",
+                    state: cancelState,
+                },
+            } as unknown as express.Request,
+            createResponseWithEntityManager(entityManager, cookiesSet),
+            "okta",
+        );
+
+        assert.deepEqual(cancelOutcome, {
+            kind: "failed",
+            errorCode: "cancelled",
+            message: "The provider did not log you in.",
+            nextPath: "/deployments",
+        });
+
+        // disabled user account surfaces errorCode: "disabled"
+        await entityManager.transactional(async (inner) => {
+            const admin: UserRecord = await testUsersModule.createLocalUser(inner, "admin");
+            const sara: UserRecord | null = await UserRecord.findByIssuerAndSubject(
+                inner,
+                providerSettings.issuer,
+                "sub-okta-1",
+            );
+
+            assert.ok(sara !== null);
+            await sara.disable(inner, admin);
+        });
+
+        const disabledAuthorizeUrl: string | null = await flow.begin(
+            beginRequest,
+            createResponseWithEntityManager(entityManager, cookiesSet),
+            "okta",
+            "/settings",
+        );
+
+        assert.ok(disabledAuthorizeUrl !== null);
+        const disabledState: string = new URL(disabledAuthorizeUrl).searchParams.get("state") ?? "";
+        const disabledOutcome: OidcLoginOutcome = await flow.finish(
+            {
+                ...callbackRequest,
+                originalUrl: `/auth/oidc/okta/callback?code=code-2&state=${disabledState}`,
+                query: {
+                    code: "code-2",
+                    state: disabledState,
+                },
+            } as unknown as express.Request,
+            createResponseWithEntityManager(entityManager, cookiesSet),
+            "okta",
+        );
+
+        assert.deepEqual(disabledOutcome, {
+            kind: "failed",
+            errorCode: "disabled",
+            message: "This account has been disabled.",
+            nextPath: "/settings",
+        });
+
+        // dry-run beginInspect verifies claims even when account is disabled, without setting cookie
         const inspectUrl: string | null = await flow.beginInspect(
             beginRequest,
             createResponseWithEntityManager(entityManager, cookiesSet),
@@ -206,17 +288,15 @@ test("OidcLoginFlow sanitizes nextPath, consumes state once, preserves raw callb
         assert.ok(inspectUrl !== null);
         const inspectState: string = new URL(inspectUrl).searchParams.get("state") ?? "";
 
-        const inspectCallbackRequest: express.Request = {
-            ...callbackRequest,
-            originalUrl: `/auth/oidc/okta/callback?code=inspect-code&state=${inspectState}`,
-            query: {
-                code: "inspect-code",
-                state: inspectState,
-            },
-        } as unknown as express.Request;
-
         const inspectOutcome: OidcLoginOutcome = await flow.finish(
-            inspectCallbackRequest,
+            {
+                ...callbackRequest,
+                originalUrl: `/auth/oidc/okta/callback?code=inspect-code&state=${inspectState}`,
+                query: {
+                    code: "inspect-code",
+                    state: inspectState,
+                },
+            } as unknown as express.Request,
             createResponseWithEntityManager(entityManager, cookiesSet),
             "okta",
         );

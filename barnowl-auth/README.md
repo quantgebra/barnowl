@@ -21,7 +21,7 @@ Roles live in `@quantgebra/barnowl-rbac`, Express HTTP adapters live in `@quantg
   - `LoginThrottle`: per-process windowed failure buckets with TTL eviction and bounded memory capacity.
   - `AuthTool`: CLI helper (`create-invite`, `reset-link`) for out-of-band server recovery.
 - **OpenID Connect (`src/oidc/`):**
-  - `OidcAuthentication`, `OidcProvider` (`openid-client` v6 authorization code + PKCE + state + nonce + ID token signature verification), `OidcProviders` (cached discovery per settings fingerprint), `OidcProviderRecord` (deleting a provider revokes its pending logins, active login sessions, and stored provider groups), and `PendingLoginRecord`.
+  - `OidcAuthentication`, `OidcProvider` (`openid-client` v6 authorization code + PKCE + state + nonce + stored `redirectUri` + ID token signature verification), `OidcProviders` (cached discovery per secret-hashed settings fingerprint), `OidcSettings` (`addProvider`, `updateProvider`, `removeProvider`, and transaction-free `OidcSettings.checkProvider`), `OidcProviderRecord` (`listOptions` for secret-free login buttons; deleting a provider revokes its pending logins, active login sessions, and stored provider groups), and `PendingLoginRecord`.
 - **API keys (`src/apikey/`):**
   - `ApiKeyAuthentication`: product-prefixed (`new ApiKeyAuthentication("yd_")`, `new ApiKeyAuthentication("pr_")`) SHA-256 hashed bearer keys for personal or service accounts, optional `isReadOnly` cap, and debounced `lastUsedAt` tracking.
   - `ApiKeyRecord`: key persistence and revocation.

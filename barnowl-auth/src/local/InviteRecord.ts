@@ -34,7 +34,20 @@ export class InviteRecord {
     // -----------------------------------------------------------------------------------------------------------------
     // the link with the hash of its secret, null when there is none
     public static async findByTokenHash(entityManager: EntityManager, tokenHash: string): Promise<InviteRecord | null> {
-        return entityManager.findOne(InviteRecord, { tokenHash });
+        const result: InviteRecord | null = await entityManager.findOne(InviteRecord, { tokenHash });
+
+        return result;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // forgets invitations and reset links whose expiry time has passed
+    public static async deleteExpired(entityManager: EntityManager, now: Date): Promise<void> {
+        const expiredInvites: InviteRecord[] = await entityManager.find(
+            InviteRecord,
+            { expiresAt: { $lt: now } },
+        );
+
+        entityManager.remove(expiredInvites);
     }
 
     // =================================================================================================================
@@ -91,7 +104,10 @@ export const InviteRecordSchema: EntitySchema<InviteRecord> =
             purpose: { type: "string" },
             createdBy: { type: "string" },
             createdAt: { type: "Date" },
-            expiresAt: { type: "Date" },
+            expiresAt: {
+                type: "Date",
+                index: true,
+            },
             usedAt: {
                 type: "Date",
                 nullable: true,

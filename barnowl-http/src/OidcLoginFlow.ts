@@ -1,5 +1,7 @@
 import type * as express from "express";
 import type { EntityManager } from "@mikro-orm/core";
+import { AuthError } from "@quantgebra/barnowl-auth/AuthError.ts";
+import { AuthEventRecord } from "@quantgebra/barnowl-auth/AuthEventRecord.ts";
 import type { ExternalIdentity } from "@quantgebra/barnowl-auth/oidc/ExternalIdentity.ts";
 import type { LoginSessionContext, LoginSessionRecord } from "@quantgebra/barnowl-auth/LoginSessionRecord.ts";
 import type { OidcAuthentication } from "@quantgebra/barnowl-auth/oidc/OidcAuthentication.ts";
@@ -14,6 +16,15 @@ import type { OidcProviders } from "@quantgebra/barnowl-auth/oidc/OidcProviders.
 // =====================================================================================================================
 // how long a person has to log in at a provider and come back
 const LOGIN_MINUTES: number = 10;
+
+// =====================================================================================================================
+// structured category describing why an OIDC login callback did not establish a session
+export type OidcLoginErrorCode =
+    | "expired"
+    | "provider_refused"
+    | "cancelled"
+    | "disabled"
+    | "failed";
 
 // =====================================================================================================================
 // a provider and the stored login that was started at it
@@ -31,7 +42,9 @@ export type OidcLoginOutcome =
     }
     | {
         kind: "failed";
+        errorCode: OidcLoginErrorCode;
         message: string;
+        nextPath?: string;
     }
     | {
         kind: "inspected";
@@ -72,6 +85,8 @@ export class OidcLoginFlow {
     // where the server mounts the redirects, such as /auth/oidc; the callback of a provider is under it, at
     // {basePath}/{name}/callback
     private readonly basePath: string;
+    // optional canonical external base URL (e.g. "https://app.example.com") used to construct OIDC callback URLs
+    private readonly baseUrl: string | null;
 
     // -----------------------------------------------------------------------------------------------------------------
     constructor(
@@ -79,11 +94,13 @@ export class OidcLoginFlow {
         oidcAuthentication: OidcAuthentication,
         sessionCookie: SessionCookie,
         basePath: string,
+        baseUrl: string | null = null,
     ) {
         this.providers = providers;
         this.oidcAuthentication = oidcAuthentication;
         this.sessionCookie = sessionCookie;
         this.basePath = basePath.replace(/\/+$/, "");
+        this.baseUrl = baseUrl;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -152,10 +169,20 @@ export class OidcLoginFlow {
                     };
                 }
                 else {
+                    const errorCode: OidcLoginErrorCode = request.query.error === "access_denied"
+                        ? "cancelled"
+                        : "provider_refused";
+                    const safeNextPath: string = requestOriginModule.sanitizeNextPath(
+                        startedLogin.pendingLogin.nextPath,
+                    );
+
                     console.error(`The provider "${providerName}" refused the login: ${request.query.error}`);
+                    await this.recordLoginFailure(response, request.ip ?? null, providerName);
                     result = {
                         kind: "failed",
+                        errorCode,
                         message: "The provider did not log you in.",
+                        nextPath: safeNextPath,
                     };
                 }
             }
@@ -169,6 +196,7 @@ export class OidcLoginFlow {
         else {
             result = {
                 kind: "failed",
+                errorCode: "expired",
                 message: OidcLoginFlow.NOT_STARTED_HERE,
             };
         }
@@ -212,10 +240,10 @@ export class OidcLoginFlow {
     }
 
     // -----------------------------------------------------------------------------------------------------------------
-    // the address that the provider sends people back to, at the address that they reached the server at, which must
-    // be one that is registered with the provider
+    // the address that the provider sends people back to, using configured baseUrl when set or Express request origin
     private callbackAddress(request: express.Request, providerName: string): string {
-        const result: string = `${requestOriginModule.originOf(request)}${this.basePath}/${providerName}/callback`;
+        const origin: string = requestOriginModule.originOf(request, this.baseUrl);
+        const result: string = `${origin}${this.basePath}/${providerName}/callback`;
 
         return result;
     }
@@ -348,12 +376,15 @@ export class OidcLoginFlow {
         response: express.Response,
         startedLogin: ProviderAndPendingLogin,
     ): Promise<OidcLoginOutcome> {
-        let result: OidcLoginOutcome = {
-            kind: "failed",
-            message: "Logging in failed. Try again, or ask an administrator.",
-        };
         const provider: OidcProvider = startedLogin.provider;
         const pendingLogin: PendingLoginRecord = startedLogin.pendingLogin;
+        const safeNextPath: string = requestOriginModule.sanitizeNextPath(pendingLogin.nextPath);
+        let result: OidcLoginOutcome = {
+            kind: "failed",
+            errorCode: "failed",
+            message: "Logging in failed. Try again, or ask an administrator.",
+            nextPath: safeNextPath,
+        };
 
         try {
             const identity: ExternalIdentity = await provider.finish(
@@ -379,13 +410,44 @@ export class OidcLoginFlow {
             this.sessionCookie.set(response, loginSession);
             result = {
                 kind: "logged-in",
-                nextPath: requestOriginModule.sanitizeNextPath(pendingLogin.nextPath),
+                nextPath: safeNextPath,
             };
         }
         catch (error) {
             console.error(`Logging in through the provider "${provider.settings.name}" failed:`, error);
+            await this.recordLoginFailure(response, request.ip ?? null, provider.settings.name);
+
+            if (error instanceof AuthError && error.reason === "disabled") {
+                result = {
+                    kind: "failed",
+                    errorCode: "disabled",
+                    message: error.message,
+                    nextPath: safeNextPath,
+                };
+            }
         }
 
         return result;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // records an OIDC login failure in a dedicated short transaction so rolled-back login attempts remain audited
+    private async recordLoginFailure(
+        response: express.Response,
+        address: string | null,
+        providerName: string,
+    ): Promise<void> {
+        const requestEntityManager: EntityManager = requestEntityManagersModule.entityManagerOf(response);
+
+        await requestEntityManager.transactional(async (entityManager: EntityManager): Promise<void> => {
+            AuthEventRecord.create(
+                entityManager,
+                {
+                    kind: "login-failed",
+                    address,
+                    detail: { providerName },
+                },
+            );
+        });
     }
 }

@@ -30,6 +30,10 @@ Packages are published **exclusively by GitHub Actions** ([.github/workflows/ci-
 - **Production channel (`--tag latest`):** Pushing a release git tag such as `v1.1.0` publishes `1.1.0` under `latest`.
 - **Authentication:** Uses `NPM_TOKEN` when the GitHub Actions secret is set (needed for the first publish that creates each package on npm), and falls back automatically to zero-secret GitHub Actions OIDC Trusted Publishing once configured on npmjs.com.
 
+## Agent Skill
+
+Downstream consumers (`yarddog`, `packrat`, and sibling TypeScript services) can expose the bundled integration skill ([skills/barnowl-ts/SKILL.md](./skills/barnowl-ts/SKILL.md)) globally or per workspace.
+
 ## License
 
 Apache-2.0 — see [LICENSE](./LICENSE).

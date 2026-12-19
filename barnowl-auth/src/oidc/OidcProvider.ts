@@ -4,12 +4,13 @@ import type { OidcProviderSettings } from "./OidcProviderSettings.ts";
 import * as claimPathsModule from "./ClaimPaths.ts";
 
 // =====================================================================================================================
-// what has to be remembered between sending a person to a provider and their coming back: the secrets that tie the
-// answer to the request that was made
+// what has to be remembered between sending a person to a provider and their coming back: the secrets and exact
+// redirect URI that tie the answer to the authorization request that was made
 export type PendingLogin = {
     state: string;
     nonce: string;
     verifier: string;
+    redirectUri?: string;
 };
 
 // =====================================================================================================================
@@ -62,6 +63,7 @@ export class OidcProvider {
             state: client.randomState(),
             nonce: client.randomNonce(),
             verifier,
+            redirectUri,
         };
         const codeChallenge: string = await client.calculatePKCECodeChallenge(verifier);
         const url: URL = client.buildAuthorizationUrl(
@@ -85,14 +87,15 @@ export class OidcProvider {
     }
 
     // -----------------------------------------------------------------------------------------------------------------
-    // completes a login: exchanges the code in the address the provider sent the person back to for tokens, checks
-    // them, and says who the person is in the terms of this server. A token without a subject is not accepted.
+    // completes a login: exchanges the code in the address the provider sent the person back to for tokens using the
+    // stored redirectUri from begin(), checks them, and says who the person is in the terms of this server.
     public async finish(callbackUrl: string, pendingLogin: PendingLogin): Promise<ExternalIdentity> {
         const configuration: client.Configuration = await this.configuration();
+        const grantUrl: URL = this.resolveGrantUrl(callbackUrl, pendingLogin);
         const tokens: client.TokenEndpointResponse & client.TokenEndpointResponseHelpers =
             await client.authorizationCodeGrant(
                 configuration,
-                new URL(callbackUrl),
+                grantUrl,
                 {
                     pkceCodeVerifier: pendingLogin.verifier,
                     expectedState: pendingLogin.state,
@@ -146,6 +149,20 @@ export class OidcProvider {
             url.searchParams.set("client_id", this.settings.clientId);
             url.searchParams.set("returnTo", returnTo);
             result = url.toString();
+        }
+
+        return result;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // combines the stored redirectUri from begin() with the incoming callback query string when stored
+    private resolveGrantUrl(callbackUrl: string, pendingLogin: PendingLogin): URL {
+        const incomingUrl: URL = new URL(callbackUrl);
+        let result: URL = incomingUrl;
+
+        if (pendingLogin.redirectUri !== undefined && pendingLogin.redirectUri !== "") {
+            result = new URL(pendingLogin.redirectUri);
+            result.search = incomingUrl.search;
         }
 
         return result;
