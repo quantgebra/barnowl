@@ -3,6 +3,7 @@ import { ApiKeyRecordSchema } from "./apikey/ApiKeyRecord.ts";
 import { AuthEventRecordSchema } from "./AuthEventRecord.ts";
 import { InviteRecordSchema } from "./local/InviteRecord.ts";
 import { LocalCredentialRecordSchema } from "./local/LocalCredentialRecord.ts";
+import { AuthMigrationRecordSchema } from "./migrations/AuthMigrationRecord.ts";
 import { OidcProviderRecordSchema } from "./oidc/OidcProviderRecord.ts";
 import { PendingLoginRecordSchema } from "./oidc/PendingLoginRecord.ts";
 import { ProviderGroupRecordSchema } from "./ProviderGroupRecord.ts";
@@ -15,6 +16,7 @@ import { UserRecordSchema } from "./UserRecord.ts";
 // package since it depends on all of its branches. A server registers these with the schemas of whatever else its
 // database keeps.
 export const AUTH_SCHEMAS: EntitySchema[] = [
+    AuthMigrationRecordSchema,
     UserRecordSchema,
     AuthEventRecordSchema,
     InviteRecordSchema,

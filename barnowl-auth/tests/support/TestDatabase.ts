@@ -2,6 +2,7 @@ import type { EntityManager, EntitySchema, MikroORM } from "@mikro-orm/core";
 import { MikroORM as PostgreSqlMikroORM } from "@mikro-orm/postgresql";
 import { MikroORM as SqliteMikroORM } from "@mikro-orm/sqlite";
 import * as authSchemasModule from "@quantgebra/barnowl-auth/AuthSchemas.ts";
+import { AuthMigrations } from "@quantgebra/barnowl-auth/migrations/AuthMigrations.ts";
 
 // =====================================================================================================================
 // the Postgres database to test against, when one is named, as PackRat's tests name theirs; never a database that
@@ -32,6 +33,7 @@ export class TestDatabase {
                 entities: schemas,
             });
 
+            await AuthMigrations.run(sqlite.em.getConnection(), "sqlite");
             await sqlite.schema.update();
             orm = sqlite;
         }
@@ -42,6 +44,7 @@ export class TestDatabase {
             });
 
             await postgres.em.getConnection().execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
+            await AuthMigrations.run(postgres.em.getConnection(), "postgresql");
             await postgres.schema.update();
             orm = postgres;
         }
