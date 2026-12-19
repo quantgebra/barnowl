@@ -13,8 +13,8 @@ const ClaimPathsJsonSchema = z.strictObject({
 
 // =====================================================================================================================
 // one OIDC provider as stored in the auth settings: how to reach it and be known to it, and where it keeps the things
-// that are called differently by different providers. Its client secret is never in the settings: an administrator
-// enters it on the page of the settings, and the server keeps it as a file of its own named after the provider.
+// that are called differently by different providers. Its client secret is never in the settings document: an
+// administrator enters it separately and the database keeps it apart on OidcProviderRecord.
 export const OidcProviderJsonSchema = z.strictObject({
     name: z.string().trim().regex(/^[a-z0-9][a-z0-9-]*$/, "must be lower case letters, digits and dashes"),
     label: z.string().trim().min(1),
@@ -48,7 +48,9 @@ export function parseOidcProviderJson(value: unknown): OidcProviderJsonType {
         throw new Error(`Invalid provider: ${problems}`);
     }
 
-    return parsed.data;
+    const result: OidcProviderJsonType = parsed.data;
+
+    return result;
 }
 
 // =====================================================================================================================
@@ -60,5 +62,7 @@ function describeIssue(issue: z.core.$ZodIssue): string {
         where = issue.path.join(".");
     }
 
-    return `${where}: ${issue.message}`;
+    const result: string = `${where}: ${issue.message}`;
+
+    return result;
 }

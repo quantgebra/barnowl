@@ -41,7 +41,7 @@ export class RoleMappingRecord {
         providerGroup: string,
         roleId: string,
     ): Promise<RoleMappingRecord | null> {
-        return entityManager.findOne(
+        const result: RoleMappingRecord | null = await entityManager.findOne(
             RoleMappingRecord,
             {
                 providerId,
@@ -49,12 +49,16 @@ export class RoleMappingRecord {
                 roleId,
             },
         );
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
     // every mapping, in no particular order
     public static async listAll(entityManager: EntityManager): Promise<RoleMappingRecord[]> {
-        return entityManager.find(RoleMappingRecord, {});
+        const result: RoleMappingRecord[] = await entityManager.find(RoleMappingRecord, {});
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -63,9 +67,10 @@ export class RoleMappingRecord {
     public static async countsByRole(entityManager: EntityManager, roleIds: string[]): Promise<Map<string, number>> {
         const result: Map<string, number> = new Map(roleIds.map((roleId) => [roleId, 0]));
         let records: RoleMappingRecord[] = [];
+        const uniqueRoleIds: string[] = [...new Set(roleIds)];
 
-        if (roleIds.length > 0) {
-            records = await entityManager.find(RoleMappingRecord, { roleId: { $in: roleIds } });
+        if (uniqueRoleIds.length > 0) {
+            records = await entityManager.find(RoleMappingRecord, { roleId: { $in: uniqueRoleIds } });
         }
 
         for (const record of records) {
@@ -76,26 +81,25 @@ export class RoleMappingRecord {
     }
 
     // -----------------------------------------------------------------------------------------------------------------
-    // return a list of Role.name(s) mapped to the provider Groups specified.
+    // returns a sorted list of role names mapped to the specified provider groups
     public static async mappedRoleNames(
         entityManager: EntityManager,
         providerId: string,
         providerGroups: string[],
     ): Promise<string[]> {
         let result: string[] = [];
+        const uniqueGroups: string[] = [...new Set(providerGroups)];
 
-        if (providerGroups.length > 0) {
+        if (uniqueGroups.length > 0) {
             const records: RoleMappingRecord[] = await entityManager.find(
                 RoleMappingRecord,
                 {
                     providerId,
-                    providerGroup: { $in: providerGroups },
+                    providerGroup: { $in: uniqueGroups },
                 },
             );
-            const roles: RoleRecord[] = await RoleRecord.listByIds(
-                entityManager,
-                records.map((record) => record.roleId),
-            );
+            const roleIds: string[] = records.map((record) => record.roleId);
+            const roles: RoleRecord[] = await RoleRecord.listByIds(entityManager, roleIds);
 
             result = roles.map((role) => role.name).sort();
         }
@@ -106,7 +110,12 @@ export class RoleMappingRecord {
     // -----------------------------------------------------------------------------------------------------------------
     // forgets the mappings of the groups of the provider
     public static async deleteByProvider(entityManager: EntityManager, provider: OidcProviderRecord): Promise<void> {
-        entityManager.remove(await entityManager.find(RoleMappingRecord, { providerId: provider.id }));
+        const providerMappings: RoleMappingRecord[] = await entityManager.find(
+            RoleMappingRecord,
+            { providerId: provider.id },
+        );
+
+        entityManager.remove(providerMappings);
     }
 
     // =================================================================================================================

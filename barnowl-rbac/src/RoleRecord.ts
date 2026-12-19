@@ -24,8 +24,8 @@ export class RoleRecord {
     // the role names in a list as they are, trimmed, without empty ones and doubles; a name that is not one is an error
     public static sanitizeRoleNames(roleNames: string[]): string[] {
         const result: string[] = [];
-
         const trimmedRoleNames: string[] = roleNames.map((item) => item.trim()).filter((item) => item !== "");
+
         for (const roleName of trimmedRoleNames) {
             if (!ROLE_NAME_REGEXP.test(roleName)) {
                 throw new AuthError(
@@ -47,7 +47,9 @@ export class RoleRecord {
     // -----------------------------------------------------------------------------------------------------------------
     // whether a name can be a role's
     public static isValidRoleName(name: string): boolean {
-        return ROLE_NAME_REGEXP.test(name);
+        const result: boolean = ROLE_NAME_REGEXP.test(name);
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -77,13 +79,22 @@ export class RoleRecord {
     // -----------------------------------------------------------------------------------------------------------------
     // the role with the name, null when there is none
     public static async findByName(entityManager: EntityManager, name: string): Promise<RoleRecord | null> {
-        return entityManager.findOne(RoleRecord, { name });
+        const result: RoleRecord | null = await entityManager.findOne(RoleRecord, { name });
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
     // the roles with the names, in no particular order; a name that no role has is left out
     public static async listByNames(entityManager: EntityManager, names: string[]): Promise<RoleRecord[]> {
-        return entityManager.find(RoleRecord, { name: { $in: names } });
+        let result: RoleRecord[] = [];
+        const uniqueNames: string[] = [...new Set(names)];
+
+        if (uniqueNames.length > 0) {
+            result = await entityManager.find(RoleRecord, { name: { $in: uniqueNames } });
+        }
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -105,27 +116,36 @@ export class RoleRecord {
     // -----------------------------------------------------------------------------------------------------------------
     // the roles with the ids, in no particular order; an id that no role has is left out
     public static async listByIds(entityManager: EntityManager, ids: string[]): Promise<RoleRecord[]> {
-        return entityManager.find(RoleRecord, { id: { $in: ids } });
+        let result: RoleRecord[] = [];
+        const uniqueIds: string[] = [...new Set(ids)];
+
+        if (uniqueIds.length > 0) {
+            result = await entityManager.find(RoleRecord, { id: { $in: uniqueIds } });
+        }
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
     // every role, by name
     public static async listAll(entityManager: EntityManager): Promise<RoleRecord[]> {
         const records: RoleRecord[] = await entityManager.find(RoleRecord, {});
+        const result: RoleRecord[] = [...records].sort((left, right) => left.name.localeCompare(right.name));
 
-        return records.sort((left, right) => left.name.localeCompare(right.name));
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
     // the roles among the given names that the server made, which are given what they were made for
     public static async listGenerated(entityManager: EntityManager, names: string[]): Promise<RoleRecord[]> {
         let result: RoleRecord[] = [];
+        const uniqueNames: string[] = [...new Set(names)];
 
-        if (names.length > 0) {
+        if (uniqueNames.length > 0) {
             result = await entityManager.find(
                 RoleRecord,
                 {
-                    name: { $in: names },
+                    name: { $in: uniqueNames },
                     generatedKind: { $ne: null },
                 },
             );
@@ -137,11 +157,11 @@ export class RoleRecord {
     // -----------------------------------------------------------------------------------------------------------------
     // the names among the given ones that no role has
     public static async missingNames(entityManager: EntityManager, names: string[]): Promise<string[]> {
-        // get all RoleRecord(s) matching provided names
         const records: RoleRecord[] = await RoleRecord.listByNames(entityManager, names);
         const matchingRoleNames: Set<string> = new Set(records.map((record) => record.name));
+        const result: string[] = names.filter((name) => !matchingRoleNames.has(name));
 
-        return names.filter((name) => !matchingRoleNames.has(name));
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -149,8 +169,9 @@ export class RoleRecord {
     public static async createMissing(entityManager: EntityManager, names: string[]): Promise<void> {
         const now: Date = new Date();
         const distinctNames: string[] = [...new Set(names)];
+        const namesToCreate: string[] = await RoleRecord.missingNames(entityManager, distinctNames);
 
-        for (const name of await RoleRecord.missingNames(entityManager, distinctNames)) {
+        for (const name of namesToCreate) {
             RoleRecord.create(entityManager, name, "", now);
         }
     }
@@ -167,8 +188,7 @@ export class RoleRecord {
     // when the role was declared
     public readonly createdAt: Date;
     // the kind of thing that the server made the role for, null for a role that an administrator made. This package
-    // only keeps it: the server that made the role decides what it is given (YardDog makes one for each config
-    // repository, project and environment).
+    // only keeps it: the server that made the role decides what it is given.
     public readonly generatedKind: string | null;
     // the id of the thing that the role was made for, null when there is none
     public readonly generatedSubject: string | null;
@@ -193,7 +213,9 @@ export class RoleRecord {
     // -----------------------------------------------------------------------------------------------------------------
     // whether the server made the role, and so decides what it is given
     public isGenerated(): boolean {
-        return this.generatedKind !== null && this.generatedSubject !== null;
+        const result: boolean = this.generatedKind !== null && this.generatedSubject !== null;
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------

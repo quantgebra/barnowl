@@ -1,6 +1,8 @@
 import * as crypto from "node:crypto";
 import type { EntityManager } from "@mikro-orm/core";
 import { EntitySchema } from "@mikro-orm/core";
+import { AuthEventRecord } from "../AuthEventRecord.ts";
+import { LoginSessionRecord } from "../LoginSessionRecord.ts";
 import { ProviderGroupRecord } from "../ProviderGroupRecord.ts";
 import { UserRecord } from "../UserRecord.ts";
 import { PendingLoginRecord } from "./PendingLoginRecord.ts";
@@ -18,11 +20,26 @@ export class OidcProviderRecord {
     // =================================================================================================================
     // -----------------------------------------------------------------------------------------------------------------
     // makes the record of a provider, without a secret, in the caller's transaction
-    public static create(entityManager: EntityManager, provider: OidcProviderJsonType): OidcProviderRecord {
+    public static create(
+        entityManager: EntityManager,
+        provider: OidcProviderJsonType,
+        actingUser: UserRecord | null = null,
+    ): OidcProviderRecord {
         const result: OidcProviderRecord = new OidcProviderRecord(crypto.randomUUID(), provider.name);
 
-        result.changeTo(provider);
+        result.applySettings(provider);
         entityManager.persist(result);
+        AuthEventRecord.create(
+            entityManager,
+            {
+                kind: "provider-created",
+                actingUserId: actingUser?.id ?? null,
+                detail: {
+                    providerName: provider.name,
+                    issuer: provider.issuer,
+                },
+            },
+        );
 
         return result;
     }
@@ -30,19 +47,29 @@ export class OidcProviderRecord {
     // -----------------------------------------------------------------------------------------------------------------
     // the providers, in the order of their names
     public static async listAll(entityManager: EntityManager): Promise<OidcProviderRecord[]> {
-        return entityManager.find(OidcProviderRecord, {}, { orderBy: { name: "asc" } });
+        const result: OidcProviderRecord[] = await entityManager.find(
+            OidcProviderRecord,
+            {},
+            { orderBy: { name: "asc" } },
+        );
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
     // the provider with the name, null when there is none
     public static async findByName(entityManager: EntityManager, name: string): Promise<OidcProviderRecord | null> {
-        return entityManager.findOne(OidcProviderRecord, { name });
+        const result: OidcProviderRecord | null = await entityManager.findOne(OidcProviderRecord, { name });
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
     // the provider with the id, null when there is none
     public static async findById(entityManager: EntityManager, id: string): Promise<OidcProviderRecord | null> {
-        return entityManager.findOne(OidcProviderRecord, { id });
+        const result: OidcProviderRecord | null = await entityManager.findOne(OidcProviderRecord, { id });
+
+        return result;
     }
 
     // =================================================================================================================
@@ -85,35 +112,74 @@ export class OidcProviderRecord {
     }
 
     // -----------------------------------------------------------------------------------------------------------------
-    // makes the settings of the record those of the provider, keeping its secret
-    public changeTo(provider: OidcProviderJsonType): void {
-        this.label = provider.label;
-        this.issuer = provider.issuer;
-        this.clientId = provider.clientId;
-        this.scopes = provider.scopes;
-        this.authorizeParameters = provider.authorizeParameters;
-        this.claimGroups = provider.claims.groups;
-        this.claimUsername = provider.claims.username;
-        this.claimName = provider.claims.name;
-        this.claimEmail = provider.claims.email;
-        this.logout = provider.logout;
-        this.isInsecureHttpAllowed = provider.isInsecureHttpAllowed;
+    // makes the settings of the record those of the provider, keeping its secret, and records an audit event when an
+    // entity manager is supplied
+    public changeTo(
+        provider: OidcProviderJsonType,
+        entityManager?: EntityManager,
+        actingUser: UserRecord | null = null,
+    ): void {
+        this.applySettings(provider);
+
+        if (entityManager !== undefined) {
+            AuthEventRecord.create(
+                entityManager,
+                {
+                    kind: "provider-changed",
+                    actingUserId: actingUser?.id ?? null,
+                    detail: {
+                        providerName: this.name,
+                        issuer: this.issuer,
+                    },
+                },
+            );
+        }
     }
 
     // -----------------------------------------------------------------------------------------------------------------
-    // removes the provider with its secret, its pending logins, the groups that it sent, and the provider groups kept
-    // on users who logged in through it, in the caller's transaction
-    public async delete(entityManager: EntityManager): Promise<void> {
+    // removes the provider with its secret, its pending logins, its active login sessions, the groups that it sent,
+    // and the provider groups kept on users who logged in through it, in the caller's transaction
+    public async delete(entityManager: EntityManager, actingUser: UserRecord | null = null): Promise<void> {
         entityManager.remove(this);
         await PendingLoginRecord.deleteByProvider(entityManager, this.id);
         await ProviderGroupRecord.deleteByProvider(entityManager, this.id);
+        await LoginSessionRecord.deleteByProvider(entityManager, this.id);
         await UserRecord.clearProvider(entityManager, this.id);
+        AuthEventRecord.create(
+            entityManager,
+            {
+                kind: "provider-deleted",
+                actingUserId: actingUser?.id ?? null,
+                detail: {
+                    providerName: this.name,
+                    issuer: this.issuer,
+                },
+            },
+        );
     }
 
     // -----------------------------------------------------------------------------------------------------------------
     // keeps the secret that an administrator entered for the provider, in place of the one that was there
-    public keepSecret(secret: string): void {
+    public keepSecret(
+        secret: string,
+        entityManager?: EntityManager,
+        actingUser: UserRecord | null = null,
+    ): void {
         this.clientSecret = secret;
+
+        if (entityManager !== undefined) {
+            AuthEventRecord.create(
+                entityManager,
+                {
+                    kind: "provider-changed",
+                    actingUserId: actingUser?.id ?? null,
+                    detail: {
+                        providerName: this.name,
+                        issuer: this.issuer,
+                    },
+                },
+            );
+        }
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -137,6 +203,22 @@ export class OidcProviderRecord {
     }
 
     // -----------------------------------------------------------------------------------------------------------------
+    // copies the non-secret fields of a validated provider document onto this record
+    private applySettings(provider: OidcProviderJsonType): void {
+        this.label = provider.label;
+        this.issuer = provider.issuer;
+        this.clientId = provider.clientId;
+        this.scopes = [...provider.scopes];
+        this.authorizeParameters = { ...provider.authorizeParameters };
+        this.claimGroups = provider.claims.groups;
+        this.claimUsername = provider.claims.username;
+        this.claimName = provider.claims.name;
+        this.claimEmail = provider.claims.email;
+        this.logout = provider.logout;
+        this.isInsecureHttpAllowed = provider.isInsecureHttpAllowed;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
     // the provider that the record stands for, as it is written, without its secret
     private toProvider(): OidcProviderJsonType {
         const result: OidcProviderJsonType = {
@@ -144,8 +226,8 @@ export class OidcProviderRecord {
             label: this.label,
             issuer: this.issuer,
             clientId: this.clientId,
-            scopes: this.scopes,
-            authorizeParameters: this.authorizeParameters,
+            scopes: [...this.scopes],
+            authorizeParameters: { ...this.authorizeParameters },
             claims: {
                 groups: this.claimGroups,
                 username: this.claimUsername,

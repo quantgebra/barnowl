@@ -7,9 +7,14 @@ export function lookupClaim(claims: Record<string, unknown>, claimPath: string):
 
     if (result === undefined && claimPath.includes(".")) {
         let currentValue: unknown = claims;
+        const pathParts: string[] = claimPath.split(".");
 
-        for (const part of claimPath.split(".")) {
-            if (typeof currentValue === "object" && currentValue !== null && part in currentValue) {
+        for (const part of pathParts) {
+            const isObjectWithPart: boolean = typeof currentValue === "object"
+                && currentValue !== null
+                && part in currentValue;
+
+            if (isObjectWithPart) {
                 currentValue = (currentValue as Record<string, unknown>)[part];
             }
             else {

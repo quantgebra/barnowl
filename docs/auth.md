@@ -1,71 +1,45 @@
-# YardDog auth — how it fits together
+# BarnOwl (`barnowl-ts`) — Architecture & Flows
 
-The auth stack is three packages, each depending only on the ones below it (enforced by
-dependency-cruiser rules `auth-knows-no-*` and `rbac-knows-no-*`):
+BarnOwl is split into three packages, each depending only on the layers below it (enforced by `dependency-cruiser` in [.dependency-cruiser.cjs](../.dependency-cruiser.cjs)):
 
+```text
+@quantgebra/barnowl-auth   the domain: users, sessions, audit events, local passwords, OIDC, API keys.
+                           Knows no HTTP, no RBAC, and no host product.
+@quantgebra/barnowl-rbac   roles: server roles, user memberships, and OIDC group mappings on barnowl-auth.
+@quantgebra/barnowl-http   the Express 5 adapter: request entity managers, cookies, gates, and OIDC redirects.
 ```
-auth        the domain: who someone is, how they proved it. Knows no HTTP, no RBAC, no product.
-rbac        roles: what a person may be in. Built on auth's records.
-auth-http   the adapter: how a request is recognized and how logins are driven from pages.
-```
 
-## The identity model
+## The Identity Model
 
-A **user** (`UserRecord`) is a person, known by **who vouches for them and what that one calls
-them** — an `issuer` and a `subject` — never by their email address. There are three issuers:
+A **user** (`UserRecord`) is identified strictly by **who vouches for them and what that issuer calls them** (`issuer` and `subject`), never by email address. There are three kinds of issuers:
 
-- `"local"` — an account of this server, with a password (argon2id) chosen through an invite
-  link. Subject is the user's own id. Created by `LocalAuthentication` (invite flow, first
-  administrator bootstrap, or the `auth-tool` command).
-- `"service"` — a service account: a user for a program, with no password, reached only with
-  api keys. Created by `UserRecord.createServiceAccount`.
-- an **OIDC provider's issuer** — a person the provider vouched for. Subject is the provider's
-  `sub` claim. Created on first login by `OidcAuthentication`.
+- `"local"` — an account of the host server, with an argon2id password chosen through a one-use invite link. `subject` is the user's own UUID `id`. Created by `LocalAuthentication` (invite flow, first-administrator bootstrap, or `AuthTool`).
+- `"service"` — a service account for automation with no password, reached only via API keys. Created by `UserRecord.createServiceAccount`.
+- **An OIDC provider's issuer URL** — a person vouched for by an external identity provider. `subject` is the ID token's `sub` claim. Created or updated on login by `OidcAuthentication`.
 
-A person who has both a local account and an OIDC account is **two users**. That is deliberate:
-linking accounts by email is exactly the identity the model refuses.
+A person with both a local account and an OIDC account is deliberately **two distinct users**: linking accounts automatically by email is an account-takeover vector that this model refuses.
 
-## How a request is recognized
+## Request Recognition
 
-Exactly one of two gates recognizes a request, selected by its route:
+Exactly one gate recognizes each HTTP request, selected by route prefix:
 
-1. **`LoginSessionGate`** recognizes a session cookie outside the api. The cookie carries a secret; only its SHA-256
-   hash (`LoginSessionRecord.tokenHash`) is stored, so reading the database cannot take over a login. The record also
-   carries the CSRF token that forms of that login must present, and a snapshot of the provider groups the user was in
-   when they logged in. An authenticated page always has its `LoginSessionRecord`.
-2. **`ApiKeyGate`** recognizes only an api key (`yd_` prefix) in the bearer header of an api request. A session cookie
-   is not an api credential. A key is not a login: it makes no session, and its user acts with the roles an
-   administrator gave them together with the mapped roles of the provider groups recorded at their latest OIDC login.
+1. **`LoginSessionGate`** recognizes a session cookie outside the API. The cookie carries a 32-byte random secret; only its SHA-256 hash (`LoginSessionRecord.tokenHash`) is stored in `app_login_session` alongside a generated UUID `id`, a per-session CSRF token, optional client `address`/`userAgent` metadata, and the login-time OIDC provider-group snapshot.
+2. **`ApiKeyGate`** recognizes only a product-prefixed bearer key (e.g., `yd_...` in YardDog, `pr_...` in PackRat) in the `Authorization` header. Session cookies are never accepted as API credentials. API keys create no session; the user acts with directly assigned roles plus mapped roles from their latest OIDC login (capped when `ApiKeyRecord.isReadOnly` is `true`).
 
-Both end at a `UserRecord` that is found and not disabled. What the user **may do** is not the
-auth library's decision: that is the product's, worked out from who they are and how they got
-here (`RoleService.roleNamesOfLogin` combines roles given by administrators with roles the session's provider
-groups map to, while `RoleService.roleNamesOfUser` combines roles given by administrators with roles the user's
-latest provider groups map to).
+## Authentication & Audit Trail
 
-## The three authentication methods
+Every security-relevant action writes an immutable `AuthEventRecord` (`app_auth_event`) in the same database transaction:
 
-Local and OIDC authentication each find out who the person is, then call
-`AuthService.createLoginSession` **in the transaction that found or made the user**, so the
-user and the login are stored together when it commits. API keys authenticate each request directly and never create a
-login session:
+- **`LocalAuthentication.login`** returns a commit-safe `LocalLoginOutcome` (`logged-in`, `failed`, or `throttled`):
+  - Wrong credentials or disabled accounts verify against argon2id (using a dummy hash for unknown accounts or oversized inputs > 256 characters), update windowed `LoginThrottle` buckets, record `login-failed` (and `login-throttled` once at the lock transition), and return `{ kind: "failed" }` so the caller's transaction commits the audit row.
+  - Requests arriving while a username or address bucket is already locked return `{ kind: "throttled" }` from memory without touching the database.
+  - Valid logins transparently rehash stored passwords when `ARGON2_PARAMETERS` change, create a `LoginSessionRecord`, and record `login-succeeded`.
+- **`OidcAuthentication.login`** runs after `OidcProvider` (`openid-client`) verifies the authorization code + PKCE + state + nonce + ID token signature, updates user profile and seen `ProviderGroupRecord`s, creates a `LoginSessionRecord`, and records `login-succeeded`.
+- **`ApiKeyAuthentication.authenticateKey`** looks up the SHA-256 hash of a prefixed token, verifies account enablement and key expiry, and debounces `lastUsedAt` updates to 5-minute intervals.
 
-- `LocalAuthentication.login` — user name and password, throttled per user name and per
-  address, every failure saying the same thing so accounts cannot be enumerated.
-- `OidcAuthentication.login` — after `OidcProvider` (openid-client) checked the ID token:
-  issuer, audience, expiry, nonce and signature. Authorization code flow with PKCE, state and
-  nonce.
-- `ApiKeyAuthentication.authenticate` — a hash lookup of the key's secret; not a login.
+## Login and Authentication Sequences
 
-Invitations and password resets are hashed one-use tokens (`InviteRecord`); the first
-administrator is bootstrapped with a link when the server has no accounts at all.
-
-## Login and authentication sequences
-
-### API key
-
-An API key authenticates every request independently. It does not create a session or set a cookie, and the actor receives
-the roles assigned to the key's user together with the mapped roles of the provider groups from their latest login.
+### API Key
 
 ```mermaid
 sequenceDiagram
@@ -76,37 +50,32 @@ sequenceDiagram
     participant D as Auth database
     participant R as API resource
 
-    C->>G: API request<br/>Authorization: Bearer yd_...
-    G->>A: authenticate(entityManager, token)
-    A->>D: Find the key by SHA-256(token), then find its user
-    D-->>A: Key and user records, when present
+    C->>G: API request<br/>Authorization: Bearer <prefix>...
+    G->>A: authenticateKey(entityManager, token)
+    A->>D: Find key by SHA-256(token), then find user
+    D-->>A: ApiKeyRecord and UserRecord, when present
 
-    alt Key is unknown or expired, or the user is missing or disabled
+    alt Prefix mismatch, unknown/expired key, or missing/disabled user
         A-->>G: null
-        G-->>C: 401 unauthenticated
+        G-->>C: 401 {"error": "unauthenticated"}
     else Key and enabled user are valid
-        A->>D: Note lastUsedAt when due
-        A-->>G: UserRecord
-        G->>D: Build an actor with the user's assigned and mapped provider roles
-        Note over G,D: The authentication transaction commits
+        A->>D: Update lastUsedAt when >= 5 min since last note
+        A-->>G: AuthenticatedApiKey { user, key }
+        G->>D: actorOf(entityManager, user, key)
+        Note over G,D: Gate transaction commits
 
-        alt A changing request has a foreign Origin
-            G-->>C: 403 forbidden
-        else The actor fails canEnter
-            G-->>C: 403 no_access
-        else The actor may enter
+        alt Mutating request has foreign Origin
+            G-->>C: 403 {"error": "forbidden"}
+        else Actor fails canEnter
+            G-->>C: 403 {"error": "no_access"}
+        else Actor may enter
             G->>R: next() with UserAndActor
             R-->>C: API response
         end
     end
-
-    Note over C,R: No LoginSessionRecord is made and no session cookie is set
 ```
 
-### Local user name and password
-
-Local login checks the password and creates a session in one database transaction. Password failures are throttled by
-both user name and source address; unknown accounts use a dummy password hash so they take the same verification path.
+### Local Username and Password
 
 ```mermaid
 sequenceDiagram
@@ -118,51 +87,45 @@ sequenceDiagram
     participant S as AuthService
     participant D as Auth database
 
-    B->>G: GET a protected page without a session cookie
+    B->>G: GET protected page without session cookie
     G-->>B: 303 /login?next=/deployments
-    B->>P: GET /login?next=...
-    P-->>B: 200 local login form
-    B->>P: POST /login with user name, password and next
-    P->>L: login(entityManager, username, password, address)
-    L->>L: Normalize the name and check the name/address throttles
+    B->>P: POST /login with username, password, next
+    P->>L: login(entityManager, username, password, address, userAgent)
+    L->>L: Check windowed username & address LoginThrottle buckets
 
-    alt Too many recent failures
-        L-->>P: AuthError throttled
-        P-->>B: 429 login page with a retry delay
-    else The attempt may proceed
-        L->>D: Find the local UserRecord and LocalCredentialRecord
-        L->>L: Verify the argon2id hash, or a dummy hash for an unknown user
+    alt Already locked in memory
+        L-->>P: { kind: "throttled", retryAfterSeconds, message }
+        P-->>B: 429 login page (zero DB writes)
+    else Attempt may proceed
+        L->>D: Find local UserRecord and LocalCredentialRecord
+        L->>L: Verify argon2id hash (or dummy hash for unknown/oversized input)
 
-        alt Password is wrong or the user is missing or disabled
-            L->>L: Record a failure for both the name and address
-            L-->>P: AuthError invalid_credentials
-            P-->>B: 401 login page with the same generic error
-        else Password is valid and the user is enabled
-            L->>S: createLoginSession(user, local, no provider groups)
-            S->>D: Store the session's token hash, CSRF token and expiry<br/>and update the user's lastLoginAt
-            S-->>L: LoginSessionRecord with the secret in memory
-            L-->>P: LoginSessionRecord
-            Note over P,D: The user lookup, password check and session creation transaction commits
-            P-->>B: 303 to next<br/>Set-Cookie: yarddog_session=secret<br/>HttpOnly and SameSite=Lax
+        alt Wrong password or missing/disabled user
+            L->>L: Update throttle buckets
+            L->>D: Write AuthEventRecord (login-failed, plus login-throttled on lock transition)
+            L-->>P: { kind: "failed", message }
+            Note over P,D: Transaction commits audit event(s)
+            P-->>B: 401 login page with generic error
+        else Valid password and enabled user
+            opt Stored hash uses older Argon2 parameters
+                L->>D: Rehash password in place
+            end
+            L->>S: createLoginSession(user, "local", [], { address, userAgent })
+            S->>D: Store LoginSessionRecord (UUID id, tokenHash, csrfToken, expiry)
+            L->>D: Write AuthEventRecord (login-succeeded)
+            L-->>P: { kind: "logged-in", loginSession }
+            Note over P,D: Transaction commits session + audit event
+            P-->>B: 303 to sanitized next<br/>Set-Cookie: HttpOnly; SameSite=Lax; Secure (from startup config)
         end
     end
-
-    Note over B,D: The cookie carries the raw secret, while the database stores only its SHA-256 hash
 ```
 
 ### OpenID Connect
-
-OIDC uses the authorization-code flow with PKCE, state and nonce. Provider discovery and the token exchange are
-back-channel calls; the browser carries the authorization redirect and callback. Provider reads, pending-login storage,
-pending-login consumption and session creation use separate transactions so no database transaction stays open during a
-provider request.
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor B as Browser
-    participant G as LoginSessionGate
-    participant P as LoginPage
     participant F as OidcLoginFlow
     participant R as OidcProviders
     participant C as OidcProvider
@@ -170,63 +133,26 @@ sequenceDiagram
     participant D as Auth database
     participant I as OIDC provider
 
-    B->>G: GET /deployments without a session cookie
-    G-->>B: 303 /login?next=/deployments
-    B->>P: GET /login?next=/deployments
-    P->>D: Check for local accounts and list provider records
-    P-->>B: 200 login page with the provider's sign-in link
-    Note over B: The person chooses the OIDC provider
-    B->>F: GET /auth/oidc/provider/login?next=/deployments
-    F->>R: find(entityManager, providerName)
-    R->>D: Read the OidcProviderRecord
-    R-->>F: OidcProvider with current settings, reused while unchanged
-    Note over F,D: The provider-lookup transaction commits
-    F->>C: begin(callbackUrl)
-
-    opt Discovery is not cached
-        C->>I: GET /.well-known/openid-configuration
-        I-->>C: Authorization and token endpoints, issuer and JWKS address
-    end
-
-    C-->>F: Authorization URL and new state, nonce and PKCE verifier
-    F->>D: Store a ten-minute PendingLoginRecord in a new transaction
-    F-->>B: 303 provider authorization URL<br/>with state, nonce and PKCE challenge
-    B->>I: Log in at the provider, including MFA when required
-    I-->>B: Redirect to YardDog's callback with a one-use code and state
-    B->>F: GET /auth/oidc/provider/callback?code=...&state=...
-    F->>R: Find the provider again
-    F->>D: Take the matching, unexpired PendingLoginRecord<br/>and consume it in one transaction
-
-    alt Pending login is missing, expired or for another provider
-        F-->>B: 400 The login was not started here, or took too long
-    else Pending login is valid
-        Note over F,D: The pending-login transaction commits before the token request
-        F->>C: finish(callbackUrl, pendingLogin)
-        C->>I: POST code, redirect URI, PKCE verifier,<br/>client id and client secret to the token endpoint
-        I-->>C: ID token and access token
-        C->>C: Verify the ID token's signature, issuer, audience,<br/>expiry and nonce, then map its identity and group claims
-        C-->>F: ExternalIdentity
-        F->>A: login(entityManager, providerSettings, identity)
-        A->>D: Find or create the user by issuer and sub<br/>update profile fields and record provider groups
-        A->>D: AuthService.createLoginSession with provider id and groups<br/>store token hash, CSRF token and expiry
-        A-->>F: LoginSessionRecord
-        Note over F,D: The user, groups and login session are stored when this transaction commits
-        F-->>B: 303 to next<br/>Set-Cookie: yarddog_session=secret<br/>HttpOnly and SameSite=Lax
-    end
+    B->>F: GET /auth/oidc/:provider/login?next=/deployments
+    F->>R: find(entityManager, providerName) in short transaction
+    F->>C: begin(callbackUrl) outside transaction
+    C-->>F: Authorization URL + state, nonce, PKCE verifier
+    F->>D: Store 10-minute PendingLoginRecord (with sanitized nextPath)
+    F-->>B: 303 provider authorization URL
+    B->>I: Authenticate at provider
+    I-->>B: Redirect to /auth/oidc/:provider/callback?code=...&state=...
+    B->>F: GET callback
+    F->>D: Consume matching unexpired PendingLoginRecord in short transaction
+    F->>C: finish(rawCallbackUrl, pendingLogin) outside transaction
+    C->>I: Exchange code + PKCE verifier; verify ID token signature, iss, aud, exp, nonce
+    C-->>F: ExternalIdentity
+    F->>A: login(entityManager, providerSettings, identity, { address, userAgent })
+    A->>D: Upsert user, record seen groups, create LoginSessionRecord & AuthEventRecord
+    F-->>B: 303 to sanitized nextPath with Set-Cookie
 ```
 
-Provider, token-validation and disabled-account failures produce the generic OIDC refusal page; detailed errors go to the
-server log. `auth/docs/oidc-sign-in.html` contains a more detailed wire-level walkthrough.
+## Intentional Design Boundaries
 
-## Things that are decisions, not oversights
-
-- **Session tokens are hashed at rest**, and CSRF tokens are per-session and stored — reading
-  the database yields neither a usable login.
-- **Provider groups are a login-time snapshot.** Removing someone from a group at the provider
-  does not end the roles it mapped them to until they log in again (or their session expires and they re-authenticate,
-  or an administrator disables their account for personal api keys).
-  Re-checking would need a refresh token, which the flow does not keep.
-- **OIDC pending logins are stored in the database** (`PendingLoginRecord`): the state, nonce and PKCE verifier are
-  consumed once and expire after ten minutes. A restart or another server process can finish a login in flight.
-- **Passwords** are argon2id with a dummy hash for unknown accounts, so every login costs the
-  same and reveals nothing about which names exist.
+- **Revocable server-side sessions (never stateless JWTs):** Disabling an account, deleting an OIDC provider, changing a password, or revoking a session takes effect on the very next request.
+- **Startup-configured cookie security:** `SessionCookie` determines `Secure` once from startup configuration (`isInsecureHttpAllowed`) rather than sniffing per-request headers, and `RequestOrigin` relies on Express 5's `trust proxy` configuration.
+- **Provider groups are a login-time snapshot:** Removing a user from an external group at the OIDC provider takes effect when they next sign in or their session expires (since BarnOwl intentionally does not retain OIDC refresh tokens).

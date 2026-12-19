@@ -11,6 +11,21 @@ export class LocalCredentialRecord {
     // CLASS
     // =================================================================================================================
     // -----------------------------------------------------------------------------------------------------------------
+    // creates a stored password record in the caller's transaction
+    public static create(
+        entityManager: EntityManager,
+        userId: string,
+        passwordHash: string,
+        changedAt: Date,
+    ): LocalCredentialRecord {
+        const result: LocalCredentialRecord = new LocalCredentialRecord(userId, passwordHash, changedAt);
+
+        entityManager.persist(result);
+
+        return result;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
     // sets the password of the user, replacing the one it had
     public static async setPassword(
         entityManager: EntityManager,
@@ -21,8 +36,7 @@ export class LocalCredentialRecord {
         let result: LocalCredentialRecord | null = await LocalCredentialRecord.findByUser(entityManager, user.id);
 
         if (result === null) {
-            result = new LocalCredentialRecord(user.id, passwordHash, changedAt);
-            entityManager.persist(result);
+            result = LocalCredentialRecord.create(entityManager, user.id, passwordHash, changedAt);
         }
         else {
             result.passwordHash = passwordHash;
@@ -38,18 +52,27 @@ export class LocalCredentialRecord {
         entityManager: EntityManager,
         userId: string,
     ): Promise<LocalCredentialRecord | null> {
-        return entityManager.findOne(LocalCredentialRecord, { userId });
+        const result: LocalCredentialRecord | null = await entityManager.findOne(LocalCredentialRecord, { userId });
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
     // the ids among the given ones of the users who have a password
     public static async userIdsWithPassword(entityManager: EntityManager, userIds: string[]): Promise<Set<string>> {
-        const records: LocalCredentialRecord[] = await entityManager.find(
-            LocalCredentialRecord,
-            { userId: { $in: userIds } },
-        );
+        let records: LocalCredentialRecord[] = [];
+        const uniqueUserIds: string[] = [...new Set(userIds)];
 
-        return new Set(records.map((record) => record.userId));
+        if (uniqueUserIds.length > 0) {
+            records = await entityManager.find(
+                LocalCredentialRecord,
+                { userId: { $in: uniqueUserIds } },
+            );
+        }
+
+        const result: Set<string> = new Set(records.map((record) => record.userId));
+
+        return result;
     }
 
     // =================================================================================================================

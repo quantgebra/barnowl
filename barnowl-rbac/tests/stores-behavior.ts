@@ -347,13 +347,16 @@ async function groupsAndMappingsAreKeptRenamedAndRemoved(database: TestDatabase)
         (entityManager: EntityManager) => world.roleService.removeMapping(
             entityManager,
             {
-                providerName: "sso",
-                providerGroup: "oncall",
-                roleName: "ops",
+                providerName: "  sso  ",
+                providerGroup: "  oncall  ",
+                roleName: "  ops  ",
             },
         ),
     );
-    await removeOps();
+    await inTransaction(
+        world,
+        (entityManager: EntityManager) => world.roleService.remove(entityManager, "  ops  "),
+    );
     assert.equal(await RoleRecord.findByName(world.entityManager.fork(), "ops"), null);
     console.log("PASS\n");
 }
@@ -363,7 +366,7 @@ async function serviceAccountsAreInTheirRoles(database: TestDatabase): Promise<v
     console.log("3. a service account is in the roles that the server puts it in, and so is whoever uses its key");
 
     const world: World = openOn(database);
-    const apiKeyAuthentication: ApiKeyAuthentication = new ApiKeyAuthentication();
+    const apiKeyAuthentication: ApiKeyAuthentication = new ApiKeyAuthentication("yd_");
     const recognize: (token: string) => Promise<UserRecord | null> = async (token: string) => inTransaction(
         world,
         (entityManager: EntityManager) => apiKeyAuthentication.authenticate(entityManager, token),

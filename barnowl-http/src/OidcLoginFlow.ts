@@ -1,7 +1,7 @@
 import type * as express from "express";
 import type { EntityManager } from "@mikro-orm/core";
 import type { ExternalIdentity } from "@quantgebra/barnowl-auth/oidc/ExternalIdentity.ts";
-import type { LoginSessionRecord } from "@quantgebra/barnowl-auth/LoginSessionRecord.ts";
+import type { LoginSessionContext, LoginSessionRecord } from "@quantgebra/barnowl-auth/LoginSessionRecord.ts";
 import type { OidcAuthentication } from "@quantgebra/barnowl-auth/oidc/OidcAuthentication.ts";
 import type { LoginStart, OidcProvider } from "@quantgebra/barnowl-auth/oidc/OidcProvider.ts";
 import type { OidcProviderSettings } from "@quantgebra/barnowl-auth/oidc/OidcProviderSettings.ts";
@@ -83,7 +83,7 @@ export class OidcLoginFlow {
         this.providers = providers;
         this.oidcAuthentication = oidcAuthentication;
         this.sessionCookie = sessionCookie;
-        this.basePath = basePath;
+        this.basePath = basePath.replace(/\/+$/, "");
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -96,29 +96,8 @@ export class OidcLoginFlow {
         providerName: string,
         nextPath: string,
     ): Promise<string | null> {
-        let result: string | null = null;
-        const requestEntityManager: EntityManager = requestEntityManagersModule.entityManagerOf(response);
-        const provider: OidcProvider | undefined = await requestEntityManager.transactional(
-            (entityManager: EntityManager) => this.providers.find(entityManager, providerName),
-        );
-
-        if (provider !== undefined) {
-            const start: LoginStart = await provider.begin(this.callbackAddress(request, providerName));
-            const now: Date = new Date();
-            const expiresAt: Date = new Date(now.getTime() + LOGIN_MINUTES * 60 * 1000);
-
-            await requestEntityManager.transactional(
-                (entityManager: EntityManager) => this.storePendingLogin(
-                    entityManager,
-                    provider.settings.id,
-                    start,
-                    nextPath,
-                    now,
-                    expiresAt,
-                ),
-            );
-            result = start.url;
-        }
+        const safeNextPath: string = requestOriginModule.sanitizeNextPath(nextPath);
+        const result: string | null = await this.beginWithTarget(request, response, providerName, safeNextPath);
 
         return result;
     }
@@ -130,7 +109,7 @@ export class OidcLoginFlow {
         response: express.Response,
         providerName: string,
     ): Promise<string | null> {
-        const result: string | null = await this.begin(
+        const result: string | null = await this.beginWithTarget(
             request,
             response,
             providerName,
@@ -150,9 +129,11 @@ export class OidcLoginFlow {
         providerName: string,
     ): Promise<OidcLoginOutcome> {
         let result: OidcLoginOutcome;
+        const rawState: unknown = request.query.state;
+        const state: string = typeof rawState === "string" ? rawState : "";
         const startedLogin: ProviderAndPendingLogin | null = await this.takeStarted(
             response,
-            String(request.query.state ?? ""),
+            state,
             providerName,
         );
 
@@ -196,10 +177,60 @@ export class OidcLoginFlow {
     }
 
     // -----------------------------------------------------------------------------------------------------------------
+    // begins an OIDC redirect flow storing the already-checked target marker or relative path
+    private async beginWithTarget(
+        request: express.Request,
+        response: express.Response,
+        providerName: string,
+        targetNextPath: string,
+    ): Promise<string | null> {
+        let result: string | null = null;
+        const requestEntityManager: EntityManager = requestEntityManagersModule.entityManagerOf(response);
+        const provider: OidcProvider | undefined = await requestEntityManager.transactional(
+            (entityManager: EntityManager) => this.providers.find(entityManager, providerName),
+        );
+
+        if (provider !== undefined) {
+            const start: LoginStart = await provider.begin(this.callbackAddress(request, providerName));
+            const now: Date = new Date();
+            const expiresAt: Date = new Date(now.getTime() + LOGIN_MINUTES * 60 * 1000);
+
+            await requestEntityManager.transactional(
+                (entityManager: EntityManager) => this.storePendingLogin(
+                    entityManager,
+                    provider.settings.id,
+                    start,
+                    targetNextPath,
+                    now,
+                    expiresAt,
+                ),
+            );
+            result = start.url;
+        }
+
+        return result;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
     // the address that the provider sends people back to, at the address that they reached the server at, which must
     // be one that is registered with the provider
     private callbackAddress(request: express.Request, providerName: string): string {
         const result: string = `${requestOriginModule.originOf(request)}${this.basePath}/${providerName}/callback`;
+
+        return result;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // reconstructs the full callback URL preserving the raw query string from the incoming HTTP request
+    private callbackUrlWithQuery(request: express.Request, providerName: string): string {
+        const baseCallbackUrl: string = this.callbackAddress(request, providerName);
+        const rawUrl: string = request.originalUrl ?? request.url ?? "";
+        const queryIndex: number = rawUrl.indexOf("?");
+        let result: string = baseCallbackUrl;
+
+        if (queryIndex >= 0) {
+            result = `${baseCallbackUrl}${rawUrl.slice(queryIndex)}`;
+        }
 
         return result;
     }
@@ -234,10 +265,15 @@ export class OidcLoginFlow {
         state: string,
         providerName: string,
     ): Promise<ProviderAndPendingLogin | null> {
-        const requestEntityManager: EntityManager = requestEntityManagersModule.entityManagerOf(response);
-        const result: ProviderAndPendingLogin | null = await requestEntityManager.transactional(
-            (entityManager: EntityManager) => this.takeStartedIn(entityManager, state, providerName),
-        );
+        let result: ProviderAndPendingLogin | null = null;
+
+        if (state !== "") {
+            const requestEntityManager: EntityManager = requestEntityManagersModule.entityManagerOf(response);
+
+            result = await requestEntityManager.transactional(
+                (entityManager: EntityManager) => this.takeStartedIn(entityManager, state, providerName),
+            );
+        }
 
         return result;
     }
@@ -282,9 +318,8 @@ export class OidcLoginFlow {
         const pendingLogin: PendingLoginRecord = startedLogin.pendingLogin;
 
         try {
-            const query: URLSearchParams = new URLSearchParams(request.query as Record<string, string>);
             const identity: ExternalIdentity = await provider.finish(
-                `${this.callbackAddress(request, provider.settings.name)}?${query}`,
+                this.callbackUrlWithQuery(request, provider.settings.name),
                 pendingLogin.toPendingLogin(),
             );
             result = {
@@ -321,24 +356,30 @@ export class OidcLoginFlow {
         const pendingLogin: PendingLoginRecord = startedLogin.pendingLogin;
 
         try {
-            const query: URLSearchParams = new URLSearchParams(request.query as Record<string, string>);
             const identity: ExternalIdentity = await provider.finish(
-                `${this.callbackAddress(request, provider.settings.name)}?${query}`,
+                this.callbackUrlWithQuery(request, provider.settings.name),
                 pendingLogin.toPendingLogin(),
             );
             const requestEntityManager: EntityManager = requestEntityManagersModule.entityManagerOf(response);
+            const userAgentHeader: string | string[] | undefined = request.headers["user-agent"];
+            const userAgent: string | null = typeof userAgentHeader === "string" ? userAgentHeader : null;
+            const context: LoginSessionContext = {
+                address: request.ip ?? null,
+                userAgent,
+            };
             const loginSession: LoginSessionRecord = await requestEntityManager.transactional(
                 (entityManager: EntityManager) => this.oidcAuthentication.login(
                     entityManager,
                     provider.settings,
                     identity,
+                    context,
                 ),
             );
 
-            this.sessionCookie.set(request, response, loginSession);
+            this.sessionCookie.set(response, loginSession);
             result = {
                 kind: "logged-in",
-                nextPath: pendingLogin.nextPath,
+                nextPath: requestOriginModule.sanitizeNextPath(pendingLogin.nextPath),
             };
         }
         catch (error) {

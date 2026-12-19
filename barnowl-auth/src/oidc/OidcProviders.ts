@@ -4,6 +4,14 @@ import { OidcProviderRecord } from "./OidcProviderRecord.ts";
 import type { OidcProviderSettings } from "./OidcProviderSettings.ts";
 
 // =====================================================================================================================
+// a cached OidcProvider instance paired with its database id and settings fingerprint
+type CachedOidcProvider = {
+    provider: OidcProvider;
+    providerId: string;
+    fingerprint: string;
+};
+
+// =====================================================================================================================
 // the OIDC providers of the server, found by name, which is what their addresses contain. A provider's settings are
 // read from the database each time it is looked for, in the caller's transaction, which ends before the handler asks
 // the provider anything; a provider is made again when its settings changed, so that a change takes effect at once,
@@ -18,7 +26,7 @@ export class OidcProviders {
     // INSTANCE
     // =================================================================================================================
     // the providers that were made, by name, each with what its settings were when it was made
-    private readonly madeProviders: Map<string, { provider: OidcProvider; fingerprint: string }> = new Map();
+    private readonly madeProviders: Map<string, CachedOidcProvider> = new Map();
 
     // -----------------------------------------------------------------------------------------------------------------
     // the provider with the name as the database keeps it, read in the caller's transaction; undefined when there is
@@ -42,6 +50,11 @@ export class OidcProviders {
     public async findById(entityManager: EntityManager, id: string): Promise<OidcProvider | undefined> {
         const record: OidcProviderRecord | null = await OidcProviderRecord.findById(entityManager, id);
         const settings: OidcProviderSettings | undefined = record?.toSettings();
+
+        if (settings === undefined) {
+            this.deleteCachedById(id);
+        }
+
         const result: OidcProvider | undefined = this.providerOf(settings);
 
         return result;
@@ -54,9 +67,7 @@ export class OidcProviders {
 
         if (settings !== undefined) {
             const fingerprint: string = JSON.stringify(settings);
-            const madeProvider: { provider: OidcProvider; fingerprint: string } | undefined = this.madeProviders.get(
-                settings.name,
-            );
+            const madeProvider: CachedOidcProvider | undefined = this.madeProviders.get(settings.name);
 
             if (madeProvider !== undefined && madeProvider.fingerprint === fingerprint) {
                 result = madeProvider.provider;
@@ -67,6 +78,7 @@ export class OidcProviders {
                     settings.name,
                     {
                         provider: result,
+                        providerId: settings.id,
                         fingerprint,
                     },
                 );
@@ -74,5 +86,15 @@ export class OidcProviders {
         }
 
         return result;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // forgets any cached provider instance whose record id was removed from the database
+    private deleteCachedById(providerId: string): void {
+        for (const [name, cached] of this.madeProviders.entries()) {
+            if (cached.providerId === providerId) {
+                this.madeProviders.delete(name);
+            }
+        }
     }
 }

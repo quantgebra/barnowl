@@ -14,7 +14,25 @@ export class ProviderGroupRecord {
     // -----------------------------------------------------------------------------------------------------------------
     // filters out any group names that are blank or longer than 256 chars.
     public static sanitizeGroupNameLengths(groupNames: string[]): string[] {
-        return [...new Set(groupNames.filter((group) => group.length > 0 && group.length <= 256))].sort();
+        const validGroupNames: string[] = groupNames.filter((group) => group.length > 0 && group.length <= 256);
+        const result: string[] = [...new Set(validGroupNames)].sort();
+
+        return result;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // makes a provider group record in the caller's transaction
+    public static create(
+        entityManager: EntityManager,
+        providerId: string,
+        name: string,
+        lastSeenAt: Date,
+    ): ProviderGroupRecord {
+        const result: ProviderGroupRecord = new ProviderGroupRecord(crypto.randomUUID(), providerId, name, lastSeenAt);
+
+        entityManager.persist(result);
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -25,22 +43,26 @@ export class ProviderGroupRecord {
         names: string[],
         at: Date,
     ): Promise<void> {
-        const knownGroups: ProviderGroupRecord[] = await entityManager.find(
-            ProviderGroupRecord,
-            {
-                providerId,
-                name: { $in: names },
-            },
-        );
-        const knownNames: Set<string> = new Set(knownGroups.map((record) => record.name));
+        const uniqueNames: string[] = [...new Set(names)];
 
-        for (const record of knownGroups) {
-            record.lastSeenAt = at;
-        }
+        if (uniqueNames.length > 0) {
+            const knownGroups: ProviderGroupRecord[] = await entityManager.find(
+                ProviderGroupRecord,
+                {
+                    providerId,
+                    name: { $in: uniqueNames },
+                },
+            );
+            const knownNames: Set<string> = new Set(knownGroups.map((record) => record.name));
 
-        for (const name of new Set(names)) {
-            if (!knownNames.has(name)) {
-                entityManager.persist(new ProviderGroupRecord(crypto.randomUUID(), providerId, name, at));
+            for (const record of knownGroups) {
+                record.lastSeenAt = at;
+            }
+
+            for (const name of uniqueNames) {
+                if (!knownNames.has(name)) {
+                    ProviderGroupRecord.create(entityManager, providerId, name, at);
+                }
             }
         }
     }
@@ -48,14 +70,18 @@ export class ProviderGroupRecord {
     // -----------------------------------------------------------------------------------------------------------------
     // every group that a provider sent, in no particular order
     public static async listAll(entityManager: EntityManager): Promise<ProviderGroupRecord[]> {
-        return entityManager.find(ProviderGroupRecord, {});
+        const result: ProviderGroupRecord[] = await entityManager.find(ProviderGroupRecord, {});
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
     // forgets the groups that the provider with the id sent; it takes the id, since the core of authentication does not
     // know the records of the providers
     public static async deleteByProvider(entityManager: EntityManager, providerId: string): Promise<void> {
-        entityManager.remove(await entityManager.find(ProviderGroupRecord, { providerId }));
+        const providerGroups: ProviderGroupRecord[] = await entityManager.find(ProviderGroupRecord, { providerId });
+
+        entityManager.remove(providerGroups);
     }
 
     // =================================================================================================================

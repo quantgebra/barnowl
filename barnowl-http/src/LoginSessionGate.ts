@@ -14,8 +14,8 @@ import type { SessionCookie } from "./SessionCookie.ts";
 // what the server that puts the session gate in front of its pages decides: its paths, the actor that it makes of a
 // person, who may come in, and how it says no
 export type LoginSessionGateSettings<TActor> = {
-    // the paths that can be used without being logged in, such as the pages for logging in; a prefix that ends with a
-    // slash also stands for the path without it
+    // the paths that can be used without being logged in, such as the pages for logging in; each prefix matches that
+    // exact path or paths beneath it on a "/" segment boundary
     publicPrefixes: string[];
     // where someone who is not logged in is sent, with the address that they asked for in its "next" parameter
     loginPath: string;
@@ -144,7 +144,9 @@ export class LoginSessionGate<TActor> {
             }
         }
         else {
-            response.redirect(303, `${this.settings.loginPath}?next=${encodeURIComponent(request.originalUrl)}`);
+            const safeNextPath: string = requestOriginModule.sanitizeNextPath(request.originalUrl);
+
+            response.redirect(303, `${this.settings.loginPath}?next=${encodeURIComponent(safeNextPath)}`);
         }
     }
 
@@ -198,11 +200,25 @@ export class LoginSessionGate<TActor> {
     }
 
     // -----------------------------------------------------------------------------------------------------------------
-    // whether the path is one that needs no login
+    // whether the path matches a configured public prefix on a segment boundary
     private isPublic(path: string): boolean {
-        const result: boolean = this.settings.publicPrefixes.some(
-            (prefix) => path === prefix.replace(/\/$/, "") || path.startsWith(prefix),
-        );
+        const result: boolean = this.settings.publicPrefixes.some((prefix) => this.doesPrefixMatch(path, prefix));
+
+        return result;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // matches either the exact prefix path or a subpath separated by "/" so "/login" never matches "/login-admin"
+    private doesPrefixMatch(path: string, prefix: string): boolean {
+        let result: boolean = false;
+        const normalizedPrefix: string = prefix.replace(/\/+$/, "");
+
+        if (normalizedPrefix === "") {
+            result = prefix.startsWith("/") && path.startsWith("/");
+        }
+        else {
+            result = path === normalizedPrefix || path.startsWith(`${normalizedPrefix}/`);
+        }
 
         return result;
     }
@@ -234,7 +250,9 @@ export class LoginSessionGate<TActor> {
             }
         }
 
-        return doesOriginFit && doesTokenFit;
+        const result: boolean = doesOriginFit && doesTokenFit;
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------

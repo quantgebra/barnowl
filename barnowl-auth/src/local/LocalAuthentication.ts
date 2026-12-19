@@ -1,12 +1,14 @@
 import * as crypto from "node:crypto";
 import type { EntityManager } from "@mikro-orm/core";
 import { AuthError } from "../AuthError.ts";
+import { AuthEventRecord } from "../AuthEventRecord.ts";
 import { AuthService } from "../AuthService.ts";
 import { InviteRecord } from "./InviteRecord.ts";
 import { LocalCredentialRecord } from "./LocalCredentialRecord.ts";
 import { LoginThrottle } from "./LoginThrottle.ts";
 import { PasswordHasher } from "./PasswordHasher.ts";
 import { LoginSessionRecord } from "../LoginSessionRecord.ts";
+import type { LoginSessionContext } from "../LoginSessionRecord.ts";
 import * as tokenSecretsModule from "../TokenSecrets.ts";
 import { UserRecord } from "../UserRecord.ts";
 
@@ -47,12 +49,41 @@ export type UserAndInviteLink = {
 };
 
 // =====================================================================================================================
+// how a local username-and-password login attempt ended; returning an outcome rather than throwing lets the caller's
+// transaction commit the audit event on failed attempts while skipping database writes altogether while throttled
+export type LocalLoginOutcome =
+    | {
+        kind: "logged-in";
+        loginSession: LoginSessionRecord;
+    }
+    | {
+        kind: "failed";
+        message: string;
+    }
+    | {
+        kind: "throttled";
+        retryAfterSeconds: number;
+        message: string;
+    };
+
+// =====================================================================================================================
 // what a server that has no accounts yet does about its first administrator: nothing (there is one, or accounts of the
 // server are not used), or the account that waits for its owner to choose a password with the link, which the server
 // makes an administrator of
 export type FirstAdministratorOutcome =
     | { kind: "not_needed" }
-    | { kind: "link"; user: UserRecord; link: InviteLink };
+    | {
+        kind: "link";
+        user: UserRecord;
+        link: InviteLink;
+    };
+
+// =====================================================================================================================
+// an open, usable invitation together with the enabled account it sets a password for
+type OpenInvite = {
+    invite: InviteRecord;
+    user: UserRecord;
+};
 
 // =====================================================================================================================
 // logging in with an account of this server: a user name and a password, the invitations and links that let people
@@ -65,6 +96,8 @@ export class LocalAuthentication {
     // =================================================================================================================
     // the user name of the account that a new server makes for its first administrator
     public static readonly FIRST_ADMINISTRATOR: string = "admin";
+    // the generic refusal shown for every wrong username, wrong password, or disabled account
+    private static readonly INVALID_CREDENTIALS_MESSAGE: string = "The user name or the password is not right.";
 
     // =================================================================================================================
     // INSTANCE
@@ -93,15 +126,18 @@ export class LocalAuthentication {
     // -----------------------------------------------------------------------------------------------------------------
     // logs in with the user name and password of an account of this server. After a few wrong passwords the user name,
     // and the address they came from, are refused for a while. Every failure says the same, so that a person cannot
-    // find out which names have accounts. The password is checked and the login made in the caller's transaction.
+    // find out which names have accounts. Returning a discriminated outcome commits failed-login audit events in the
+    // caller's transaction while doing zero database writes when a key is already locked.
     public async login(
         entityManager: EntityManager,
         username: string,
         password: string,
         address: string,
-    ): Promise<LoginSessionRecord> {
-        const name: string = username.trim().toLowerCase();
-        const userKey: string = `user:${name}`;
+        userAgent: string | null = null,
+    ): Promise<LocalLoginOutcome> {
+        let result: LocalLoginOutcome;
+        const normalizedUsername: string = username.trim().toLowerCase();
+        const userKey: string = `user:${normalizedUsername}`;
         const addressKey: string = `address:${address}`;
         const lockedSeconds: number = Math.max(
             this.throttle.secondsLocked(userKey),
@@ -111,36 +147,78 @@ export class LocalAuthentication {
         if (lockedSeconds > 0) {
             const lockedMinutes: number = Math.ceil(lockedSeconds / 60);
 
-            throw new AuthError("throttled", `Too many attempts. Try again in ${lockedMinutes} minute(s).`);
+            result = {
+                kind: "throttled",
+                retryAfterSeconds: lockedSeconds,
+                message: `Too many attempts. Try again in ${lockedMinutes} minute(s).`,
+            };
         }
+        else {
+            const user: UserRecord | null = await UserRecord.findByIssuerAndUsername(
+                entityManager,
+                AuthService.LOCAL,
+                normalizedUsername,
+            );
+            let credential: LocalCredentialRecord | null = null;
 
-        const user: UserRecord | null = await UserRecord.findByIssuerAndUsername(
-            entityManager,
-            AuthService.LOCAL,
-            name,
-        );
-        let credential: LocalCredentialRecord | null = null;
+            if (user !== null) {
+                credential = await LocalCredentialRecord.findByUser(entityManager, user.id);
+            }
 
-        if (user !== null) {
-            credential = await LocalCredentialRecord.findByUser(entityManager, user.id);
+            const doesMatch: boolean = await PasswordHasher.isPasswordCorrect(
+                credential?.passwordHash ?? null,
+                password,
+            );
+            const canLogIn: boolean = user !== null && doesMatch && !user.isDisabled;
+
+            if (canLogIn && user !== null) {
+                this.throttle.recordSuccess(userKey);
+
+                if (credential !== null && PasswordHasher.doesNeedRehash(credential.passwordHash)) {
+                    const upgradedHash: string = await PasswordHasher.hash(password);
+
+                    await LocalCredentialRecord.setPassword(entityManager, user, upgradedHash, new Date());
+                }
+
+                const loginSession: LoginSessionRecord = await this.authService.createLoginSession(
+                    entityManager,
+                    user,
+                    AuthService.LOCAL,
+                    [],
+                    {
+                        address,
+                        userAgent,
+                    },
+                );
+
+                AuthEventRecord.create(
+                    entityManager,
+                    {
+                        occurredAt: loginSession.createdAt,
+                        kind: "login-succeeded",
+                        userId: user.id,
+                        actingUserId: user.id,
+                        address,
+                        detail: {
+                            username: user.username,
+                            issuer: AuthService.LOCAL,
+                            sessionId: loginSession.id,
+                        },
+                    },
+                );
+                result = {
+                    kind: "logged-in",
+                    loginSession,
+                };
+            }
+            else {
+                this.recordFailedAttempt(entityManager, user, normalizedUsername, address, userKey, addressKey);
+                result = {
+                    kind: "failed",
+                    message: LocalAuthentication.INVALID_CREDENTIALS_MESSAGE,
+                };
+            }
         }
-
-        const doesMatch: boolean = await PasswordHasher.isPasswordCorrect(credential?.passwordHash ?? null, password);
-
-        if (user === null || !doesMatch || user.isDisabled) {
-            this.throttle.recordFailure(userKey);
-            this.throttle.recordFailure(addressKey);
-            throw new AuthError("invalid_credentials", "The user name or the password is not right.");
-        }
-
-        this.throttle.recordSuccess(userKey);
-
-        const result: LoginSessionRecord = await this.authService.createLoginSession(
-            entityManager,
-            user,
-            AuthService.LOCAL,
-            [],
-        );
 
         return result;
     }
@@ -156,15 +234,21 @@ export class LocalAuthentication {
         request: InviteRequest,
     ): Promise<UserAndInviteLink> {
         const username: string = UserRecord.sanitizeUserName(request.username);
+        const existingUser: UserRecord | null = await UserRecord.findByIssuerAndUsername(
+            entityManager,
+            AuthService.LOCAL,
+            username,
+        );
 
-        if ((await UserRecord.findByIssuerAndUsername(entityManager, AuthService.LOCAL, username)) !== null) {
+        if (existingUser !== null) {
             throw new AuthError("invalid_request", `There is already an account named "${username}".`);
         }
 
         const user: UserRecord = this.saveNewLocalUser(entityManager, username, request.displayName);
+        const link: InviteLink = this.createLink(entityManager, user, creator, "invite");
         const result: UserAndInviteLink = {
             user,
-            link: this.createLink(entityManager, user, creator?.id ?? "command", "invite"),
+            link,
         };
 
         return result;
@@ -178,7 +262,7 @@ export class LocalAuthentication {
     public async ensureFirstAdministrator(entityManager: EntityManager): Promise<FirstAdministratorOutcome> {
         let result: FirstAdministratorOutcome = { kind: "not_needed" };
         const username: string = LocalAuthentication.FIRST_ADMINISTRATOR;
-        const users: number = await UserRecord.count(entityManager);
+        const userCount: number = await UserRecord.count(entityManager);
         const pendingUser: UserRecord | null = await UserRecord.findByIssuerAndUsername(
             entityManager,
             AuthService.LOCAL,
@@ -187,12 +271,18 @@ export class LocalAuthentication {
         let hasPassword: boolean = false;
 
         if (pendingUser !== null) {
-            hasPassword = (await LocalCredentialRecord.findByUser(entityManager, pendingUser.id)) !== null;
+            const credential: LocalCredentialRecord | null = await LocalCredentialRecord.findByUser(
+                entityManager,
+                pendingUser.id,
+            );
+
+            hasPassword = credential !== null;
         }
 
-        const isWaiting: boolean = users === 1 && pendingUser !== null && !hasPassword;
+        const isSinglePendingUser: boolean = userCount === 1 && pendingUser !== null;
+        const isWaiting: boolean = isSinglePendingUser && !hasPassword;
 
-        if (users === 0) {
+        if (userCount === 0) {
             const userAndInviteLink: UserAndInviteLink = await this.invite(
                 entityManager,
                 null,
@@ -213,7 +303,7 @@ export class LocalAuthentication {
             result = {
                 kind: "link",
                 user: pendingUser,
-                link: this.createLink(entityManager, pendingUser, "command", "reset"),
+                link: this.createLink(entityManager, pendingUser, null, "reset"),
             };
         }
 
@@ -235,7 +325,7 @@ export class LocalAuthentication {
             throw new AuthError("invalid_request", "Only accounts of this server have passwords to reset.");
         }
 
-        const result: InviteLink = this.createLink(entityManager, user, creator?.id ?? "command", "reset");
+        const result: InviteLink = this.createLink(entityManager, user, creator, "reset");
 
         return result;
     }
@@ -244,13 +334,13 @@ export class LocalAuthentication {
     // what the page of an invitation shows, read in the caller's transaction; null for a link that cannot be used
     public async inviteInfo(entityManager: EntityManager, token: string): Promise<InviteInfo | null> {
         let result: InviteInfo | null = null;
-        const open: { invite: InviteRecord; user: UserRecord } | null = await this.openInvite(entityManager, token);
+        const openInvite: OpenInvite | null = await this.openInvite(entityManager, token);
 
-        if (open !== null) {
+        if (openInvite !== null) {
             result = {
-                username: open.user.username,
-                displayName: open.user.displayName,
-                purpose: open.invite.purpose,
+                username: openInvite.user.username,
+                displayName: openInvite.user.displayName,
+                purpose: openInvite.invite.purpose,
             };
         }
 
@@ -265,14 +355,15 @@ export class LocalAuthentication {
         entityManager: EntityManager,
         token: string,
         password: string,
+        context: LoginSessionContext = {},
     ): Promise<LoginSessionRecord> {
-        const open: { invite: InviteRecord; user: UserRecord } | null = await this.openInvite(entityManager, token);
+        const openInvite: OpenInvite | null = await this.openInvite(entityManager, token);
 
-        if (open === null) {
+        if (openInvite === null) {
             throw new AuthError("invalid_invite", "This link has been used, has expired, or is not right.");
         }
 
-        const problem: string | null = PasswordHasher.problemWith(password, open.user.username);
+        const problem: string | null = PasswordHasher.problemWith(password, openInvite.user.username);
 
         if (problem !== null) {
             throw new AuthError("weak_password", problem);
@@ -281,15 +372,47 @@ export class LocalAuthentication {
         const passwordHash: string = await PasswordHasher.hash(password);
         const now: Date = new Date();
 
-        await LocalCredentialRecord.setPassword(entityManager, open.user, passwordHash, now);
-        open.invite.markUsed(now);
-        await LoginSessionRecord.deleteByUser(entityManager, open.user.id, null);
+        await LocalCredentialRecord.setPassword(entityManager, openInvite.user, passwordHash, now);
+        openInvite.invite.markUsed(now);
+        await LoginSessionRecord.deleteByUser(entityManager, openInvite.user.id, null);
 
         const result: LoginSessionRecord = await this.authService.createLoginSession(
             entityManager,
-            open.user,
+            openInvite.user,
             AuthService.LOCAL,
             [],
+            context,
+        );
+
+        AuthEventRecord.create(
+            entityManager,
+            {
+                occurredAt: now,
+                kind: "invite-accepted",
+                userId: openInvite.user.id,
+                actingUserId: openInvite.user.id,
+                address: context.address ?? null,
+                detail: {
+                    username: openInvite.user.username,
+                    purpose: openInvite.invite.purpose,
+                    sessionId: result.id,
+                },
+            },
+        );
+        AuthEventRecord.create(
+            entityManager,
+            {
+                occurredAt: result.createdAt,
+                kind: "login-succeeded",
+                userId: openInvite.user.id,
+                actingUserId: openInvite.user.id,
+                address: context.address ?? null,
+                detail: {
+                    username: openInvite.user.username,
+                    issuer: AuthService.LOCAL,
+                    sessionId: result.id,
+                },
+            },
         );
 
         return result;
@@ -311,8 +434,12 @@ export class LocalAuthentication {
         }
 
         const credential: LocalCredentialRecord | null = await LocalCredentialRecord.findByUser(entityManager, user.id);
+        const isCurrentCorrect: boolean = await PasswordHasher.isPasswordCorrect(
+            credential?.passwordHash ?? null,
+            currentPassword,
+        );
 
-        if (!(await PasswordHasher.isPasswordCorrect(credential?.passwordHash ?? null, currentPassword))) {
+        if (!isCurrentCorrect) {
             throw new AuthError("invalid_credentials", "The present password is not right.");
         }
 
@@ -323,9 +450,23 @@ export class LocalAuthentication {
         }
 
         const passwordHash: string = await PasswordHasher.hash(newPassword);
+        const now: Date = new Date();
 
-        await LocalCredentialRecord.setPassword(entityManager, user, passwordHash, new Date());
+        await LocalCredentialRecord.setPassword(entityManager, user, passwordHash, now);
         await LoginSessionRecord.deleteByUser(entityManager, user.id, loginSession.tokenHash);
+        AuthEventRecord.create(
+            entityManager,
+            {
+                occurredAt: now,
+                kind: "password-changed",
+                userId: user.id,
+                actingUserId: user.id,
+                detail: {
+                    username: user.username,
+                    sessionId: loginSession.id,
+                },
+            },
+        );
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -337,8 +478,9 @@ export class LocalAuthentication {
             AuthService.LOCAL,
             username.trim(),
         );
+        const result: string | null = user?.id ?? null;
 
-        return user?.id ?? null;
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -348,6 +490,69 @@ export class LocalAuthentication {
         const result: Set<string> = await LocalCredentialRecord.userIdsWithPassword(entityManager, userIds);
 
         return result;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // updates the username and address throttles and writes failed-login (and one-time lock-transition) audit events
+    private recordFailedAttempt(
+        entityManager: EntityManager,
+        user: UserRecord | null,
+        normalizedUsername: string,
+        address: string,
+        userKey: string,
+        addressKey: string,
+    ): void {
+        const now: Date = new Date();
+        const nowMilliseconds: number = now.getTime();
+
+        this.throttle.recordFailure(userKey, nowMilliseconds);
+        this.throttle.recordFailure(addressKey, nowMilliseconds);
+
+        AuthEventRecord.create(
+            entityManager,
+            {
+                occurredAt: now,
+                kind: "login-failed",
+                userId: user?.id ?? null,
+                address,
+                detail: {
+                    username: normalizedUsername,
+                    issuer: AuthService.LOCAL,
+                },
+            },
+        );
+
+        if (this.throttle.secondsLocked(userKey, nowMilliseconds) > 0) {
+            AuthEventRecord.create(
+                entityManager,
+                {
+                    occurredAt: now,
+                    kind: "login-throttled",
+                    userId: user?.id ?? null,
+                    address,
+                    detail: {
+                        username: normalizedUsername,
+                        lockedScope: "username",
+                    },
+                },
+            );
+        }
+
+        if (this.throttle.secondsLocked(addressKey, nowMilliseconds) > 0) {
+            AuthEventRecord.create(
+                entityManager,
+                {
+                    occurredAt: now,
+                    kind: "login-throttled",
+                    userId: user?.id ?? null,
+                    address,
+                    detail: {
+                        username: normalizedUsername,
+                        lockedScope: "address",
+                    },
+                },
+            );
+        }
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -376,17 +581,13 @@ export class LocalAuthentication {
     private createLink(
         entityManager: EntityManager,
         user: UserRecord,
-        creatorId: string,
+        creator: UserRecord | null,
         purpose: "invite" | "reset",
     ): InviteLink {
         const token: string = tokenSecretsModule.newToken();
-        let hours: number = INVITE_HOURS;
-
-        if (purpose === "reset") {
-            hours = RESET_HOURS;
-        }
-
-        const expiresAt: Date = new Date(Date.now() + hours * 3600 * 1000);
+        const hours: number = purpose === "reset" ? RESET_HOURS : INVITE_HOURS;
+        const now: Date = new Date();
+        const expiresAt: Date = new Date(now.getTime() + hours * 3600 * 1000);
 
         InviteRecord.create(
             entityManager,
@@ -394,16 +595,31 @@ export class LocalAuthentication {
                 tokenHash: tokenSecretsModule.hashToken(token),
                 userId: user.id,
                 purpose,
-                createdBy: creatorId,
-                createdAt: new Date(),
+                createdBy: creator?.id ?? "command",
+                createdAt: now,
                 expiresAt,
             },
         );
+        AuthEventRecord.create(
+            entityManager,
+            {
+                occurredAt: now,
+                kind: purpose === "invite" ? "invite-created" : "reset-link-created",
+                userId: user.id,
+                actingUserId: creator?.id ?? null,
+                detail: {
+                    username: user.username,
+                    purpose,
+                },
+            },
+        );
 
-        return {
+        const result: InviteLink = {
             path: `/invite/${token}`,
             expiresAt,
         };
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -412,12 +628,14 @@ export class LocalAuthentication {
     private async openInvite(
         entityManager: EntityManager,
         token: string,
-    ): Promise<{ invite: InviteRecord; user: UserRecord } | null> {
-        let result: { invite: InviteRecord; user: UserRecord } | null = null;
+    ): Promise<OpenInvite | null> {
+        let result: OpenInvite | null = null;
         const tokenHash: string = tokenSecretsModule.hashToken(token);
         const invite: InviteRecord | null = await InviteRecord.findByTokenHash(entityManager, tokenHash);
+        const isUnused: boolean = invite !== null && invite.usedAt === null;
+        const isInTime: boolean = invite !== null && invite.expiresAt.getTime() > Date.now();
 
-        if (invite !== null && invite.usedAt === null && invite.expiresAt.getTime() > Date.now()) {
+        if (isUnused && isInTime && invite !== null) {
             const user: UserRecord | null = await UserRecord.findById(entityManager, invite.userId);
 
             if (user !== null && !user.isDisabled) {

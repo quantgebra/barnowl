@@ -34,7 +34,7 @@ export class OidcProvider {
     // =================================================================================================================
     // INSTANCE
     // =================================================================================================================
-    // what is known about the provider from the auth file
+    // what is known about the provider from the auth settings
     public readonly settings: OidcProviderSettings;
     // what the provider's discovery document said, which is fetched the first time it is needed and kept
     private discovered: Promise<client.Configuration> | null = null;
@@ -63,20 +63,25 @@ export class OidcProvider {
             nonce: client.randomNonce(),
             verifier,
         };
-        const url: URL = client.buildAuthorizationUrl(configuration, {
-            ...this.settings.authorizeParameters,
-            redirect_uri: redirectUri,
-            scope: this.settings.scopes.join(" "),
-            code_challenge: await client.calculatePKCECodeChallenge(verifier),
-            code_challenge_method: "S256",
-            state: pendingLogin.state,
-            nonce: pendingLogin.nonce,
-        });
-
-        return {
+        const codeChallenge: string = await client.calculatePKCECodeChallenge(verifier);
+        const url: URL = client.buildAuthorizationUrl(
+            configuration,
+            {
+                ...this.settings.authorizeParameters,
+                redirect_uri: redirectUri,
+                scope: this.settings.scopes.join(" "),
+                code_challenge: codeChallenge,
+                code_challenge_method: "S256",
+                state: pendingLogin.state,
+                nonce: pendingLogin.nonce,
+            },
+        );
+        const result: LoginStart = {
             url: url.toString(),
-            pendingLogin: pendingLogin,
+            pendingLogin,
         };
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -105,8 +110,7 @@ export class OidcProvider {
 
         const email: string | undefined = claimPathsModule.claimText(claims, paths.email);
         const username: string = claimPathsModule.claimText(claims, paths.username) ?? email ?? subject;
-
-        return {
+        const result: ExternalIdentity = {
             issuer: this.settings.issuer,
             subject,
             username,
@@ -114,6 +118,8 @@ export class OidcProvider {
             email: email ?? null,
             groupNames: claimPathsModule.claimList(claims, paths.groups),
         };
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -172,7 +178,9 @@ export class OidcProvider {
             });
         }
 
-        return this.discovered;
+        const result: client.Configuration = await this.discovered;
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------

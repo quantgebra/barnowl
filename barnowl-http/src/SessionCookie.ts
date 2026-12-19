@@ -1,11 +1,18 @@
 import type * as express from "express";
 import type { LoginSessionRecord } from "@quantgebra/barnowl-auth/LoginSessionRecord.ts";
-import * as requestOriginModule from "./RequestOrigin.ts";
+
+// =====================================================================================================================
+// server-level cookie settings resolved once at startup rather than sniffed from individual requests
+export type SessionCookieSettings = {
+    // whether the cookie may be sent over plain HTTP (for local non-TLS setups); false by default so Secure is always
+    // set in production
+    isInsecureHttpAllowed?: boolean;
+};
 
 // =====================================================================================================================
 // the cookie that carries the secret of a login, under the name that the server gives it. The page's scripts cannot
-// read it, other sites cannot make the browser send it along with a form they submit, it is only sent over https when
-// the request came over it, and it ends when the login does.
+// read it, other sites cannot make the browser send it along with a form they submit, its Secure attribute comes from
+// a server-level startup setting rather than request headers, and it ends when the login does.
 export class SessionCookie {
 
     // =================================================================================================================
@@ -17,22 +24,27 @@ export class SessionCookie {
     // =================================================================================================================
     // the name of the cookie, which is the server's own
     public readonly name: string;
+    // whether the cookie carries the Secure attribute so browsers send it over HTTPS only
+    public readonly isSecure: boolean;
 
     // -----------------------------------------------------------------------------------------------------------------
-    constructor(name: string) {
+    constructor(name: string, settings: SessionCookieSettings = {}) {
         this.name = name;
+        this.isSecure = settings.isInsecureHttpAllowed !== true;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
-    // the secret of the login that the request's cookie carries, undefined when it carries none
+    // the secret of the login that the request's cookie carries, undefined when it carries none or is malformed
     public tokenOf(request: express.Request): string | undefined {
         let result: string | undefined = undefined;
+        const rawCookieHeader: string = request.headers.cookie ?? "";
+        const cookieParts: string[] = rawCookieHeader.split(";");
 
-        for (const part of (request.headers.cookie ?? "").split(";")) {
+        for (const part of cookieParts) {
             const [key, ...rest] = part.trim().split("=");
 
             if (key === this.name && result === undefined) {
-                result = decodeURIComponent(rest.join("="));
+                result = this.decodeCookieValue(rest.join("="));
             }
         }
 
@@ -41,24 +53,48 @@ export class SessionCookie {
 
     // -----------------------------------------------------------------------------------------------------------------
     // puts the secret of the login in the cookie
-    public set(request: express.Request, response: express.Response, loginSession: LoginSessionRecord): void {
-        response.cookie(this.name, loginSession.token, {
-            httpOnly: true,
-            sameSite: "lax",
-            secure: requestOriginModule.isSecure(request),
-            path: "/",
-            maxAge: loginSession.expiresAt.getTime() - loginSession.createdAt.getTime(),
-        });
+    public set(response: express.Response, loginSession: LoginSessionRecord): void {
+        response.cookie(
+            this.name,
+            loginSession.token,
+            {
+                httpOnly: true,
+                sameSite: "lax",
+                secure: this.isSecure,
+                path: "/",
+                maxAge: loginSession.expiresAt.getTime() - loginSession.createdAt.getTime(),
+            },
+        );
     }
 
     // -----------------------------------------------------------------------------------------------------------------
     // takes the cookie away
-    public clear(request: express.Request, response: express.Response): void {
-        response.clearCookie(this.name, {
-            httpOnly: true,
-            sameSite: "lax",
-            secure: requestOriginModule.isSecure(request),
-            path: "/",
-        });
+    public clear(response: express.Response): void {
+        response.clearCookie(
+            this.name,
+            {
+                httpOnly: true,
+                sameSite: "lax",
+                secure: this.isSecure,
+                path: "/",
+            },
+        );
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // decodes a cookie value safely, treating malformed percent-encoding as an absent token instead of throwing 500
+    private decodeCookieValue(rawValue: string): string | undefined {
+        let result: string | undefined = undefined;
+
+        if (rawValue !== "") {
+            try {
+                result = decodeURIComponent(rawValue);
+            }
+            catch {
+                result = undefined;
+            }
+        }
+
+        return result;
     }
 }

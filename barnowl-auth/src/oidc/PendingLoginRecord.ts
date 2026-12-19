@@ -58,13 +58,20 @@ export class PendingLoginRecord {
     // -----------------------------------------------------------------------------------------------------------------
     // forgets the pending logins that have run out
     public static async deleteExpired(entityManager: EntityManager, now: Date): Promise<void> {
-        entityManager.remove(await entityManager.find(PendingLoginRecord, { expiresAt: { $lt: now } }));
+        const expiredLogins: PendingLoginRecord[] = await entityManager.find(
+            PendingLoginRecord,
+            { expiresAt: { $lt: now } },
+        );
+
+        entityManager.remove(expiredLogins);
     }
 
     // -----------------------------------------------------------------------------------------------------------------
     // forgets every pending login of a provider that is being removed
     public static async deleteByProvider(entityManager: EntityManager, providerId: string): Promise<void> {
-        entityManager.remove(await entityManager.find(PendingLoginRecord, { providerId }));
+        const providerLogins: PendingLoginRecord[] = await entityManager.find(PendingLoginRecord, { providerId });
+
+        entityManager.remove(providerLogins);
     }
 
     // =================================================================================================================

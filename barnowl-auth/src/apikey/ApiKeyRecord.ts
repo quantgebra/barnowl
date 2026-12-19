@@ -1,5 +1,7 @@
 import type { EntityManager } from "@mikro-orm/core";
 import { EntitySchema } from "@mikro-orm/core";
+import { AuthEventRecord } from "../AuthEventRecord.ts";
+import type { UserRecord } from "../UserRecord.ts";
 
 // =====================================================================================================================
 // what a new key is made of
@@ -36,25 +38,37 @@ export class ApiKeyRecord {
     // -----------------------------------------------------------------------------------------------------------------
     // the key with the id, null when there is none
     public static async findById(entityManager: EntityManager, id: string): Promise<ApiKeyRecord | null> {
-        return entityManager.findOne(ApiKeyRecord, { id });
+        const result: ApiKeyRecord | null = await entityManager.findOne(ApiKeyRecord, { id });
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
     // the key with the hash of the secret, null when there is none
     public static async findByTokenHash(entityManager: EntityManager, tokenHash: string): Promise<ApiKeyRecord | null> {
-        return entityManager.findOne(ApiKeyRecord, { tokenHash });
+        const result: ApiKeyRecord | null = await entityManager.findOne(ApiKeyRecord, { tokenHash });
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
     // the keys that act as the user, newest first
     public static async listByUser(entityManager: EntityManager, userId: string): Promise<ApiKeyRecord[]> {
-        return entityManager.find(ApiKeyRecord, { userId }, { orderBy: { createdAt: "desc" } });
+        const result: ApiKeyRecord[] = await entityManager.find(
+            ApiKeyRecord,
+            { userId },
+            { orderBy: { createdAt: "desc" } },
+        );
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
     // every key, newest first
     public static async listAll(entityManager: EntityManager): Promise<ApiKeyRecord[]> {
-        return entityManager.find(ApiKeyRecord, {}, { orderBy: { createdAt: "desc" } });
+        const result: ApiKeyRecord[] = await entityManager.find(ApiKeyRecord, {}, { orderBy: { createdAt: "desc" } });
+
+        return result;
     }
 
     // =================================================================================================================
@@ -110,9 +124,22 @@ export class ApiKeyRecord {
     }
 
     // -----------------------------------------------------------------------------------------------------------------
-    // removes the key, which revokes it for good
-    public delete(entityManager: EntityManager): void {
+    // removes the key, which revokes it for good, and records the revocation in the caller's transaction
+    public delete(entityManager: EntityManager, actingUser: UserRecord | null = null): void {
         entityManager.remove(this);
+        AuthEventRecord.create(
+            entityManager,
+            {
+                kind: "key-revoked",
+                userId: this.userId,
+                actingUserId: actingUser?.id ?? null,
+                detail: {
+                    keyId: this.id,
+                    keyName: this.name,
+                    keyPrefix: this.prefix,
+                },
+            },
+        );
     }
 }
 

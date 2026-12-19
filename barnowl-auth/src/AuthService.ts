@@ -1,5 +1,8 @@
 import type { EntityManager } from "@mikro-orm/core";
+import { AuthError } from "./AuthError.ts";
+import { AuthEventRecord } from "./AuthEventRecord.ts";
 import { LoginSessionRecord } from "./LoginSessionRecord.ts";
+import type { LoginSessionContext } from "./LoginSessionRecord.ts";
 import * as tokenSecretsModule from "./TokenSecrets.ts";
 import { UserRecord } from "./UserRecord.ts";
 
@@ -58,6 +61,12 @@ export class AuthService {
 
     // -----------------------------------------------------------------------------------------------------------------
     constructor(sessionDurationMinutes: number) {
+        const isPositiveDuration: boolean = Number.isFinite(sessionDurationMinutes) && sessionDurationMinutes > 0;
+
+        if (!isPositiveDuration) {
+            throw new Error("sessionDurationMinutes must be a positive finite number.");
+        }
+
         this.sessionDurationMinutes = sessionDurationMinutes;
     }
 
@@ -71,6 +80,7 @@ export class AuthService {
         user: UserRecord,
         providerId: string,
         providerGroupNames: string[],
+        context: LoginSessionContext = {},
     ): Promise<LoginSessionRecord> {
         const now: Date = new Date();
 
@@ -82,11 +92,13 @@ export class AuthService {
             {
                 token: tokenSecretsModule.newToken(),
                 userId: user.id,
-                providerId: providerId,
-                providerGroupNames: providerGroupNames,
+                providerId,
+                providerGroupNames,
                 csrfToken: tokenSecretsModule.newToken(),
                 createdAt: now,
                 expiresAt: new Date(now.getTime() + this.sessionDurationMinutes * 60 * 1000),
+                address: context.address ?? null,
+                userAgent: context.userAgent ?? null,
             },
         );
 
@@ -102,8 +114,9 @@ export class AuthService {
     ): Promise<LoginSessionRecord | null> {
         let result: LoginSessionRecord | null = null;
         const loginSession: LoginSessionRecord | null = await LoginSessionRecord.findByToken(entityManager, token);
+        const isUnexpired: boolean = loginSession !== null && loginSession.expiresAt.getTime() > Date.now();
 
-        if (loginSession !== null && loginSession.expiresAt.getTime() > Date.now()) {
+        if (isUnexpired && loginSession !== null) {
             const user: UserRecord | null = await loginSession.getUser(entityManager);
 
             if (user !== null && !user.isDisabled) {
@@ -115,8 +128,98 @@ export class AuthService {
     }
 
     // -----------------------------------------------------------------------------------------------------------------
+    // lists the unexpired login sessions of the user, newest first, read in the caller's transaction
+    public async listActiveLoginSessions(
+        entityManager: EntityManager,
+        user: UserRecord,
+    ): Promise<LoginSessionRecord[]> {
+        const result: LoginSessionRecord[] = await LoginSessionRecord.listActiveByUser(entityManager, user.id);
+
+        return result;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
     // ends the login that a cookie's secret stands for, in the caller's transaction
     public async endLoginSession(entityManager: EntityManager, token: string): Promise<void> {
-        await LoginSessionRecord.deleteByToken(entityManager, token);
+        const loginSession: LoginSessionRecord | null = await LoginSessionRecord.findByToken(entityManager, token);
+
+        if (loginSession !== null) {
+            loginSession.delete(entityManager);
+            AuthEventRecord.create(
+                entityManager,
+                {
+                    kind: "logout",
+                    userId: loginSession.userId,
+                    actingUserId: loginSession.userId,
+                    detail: { sessionId: loginSession.id },
+                },
+            );
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // ends one specific login session belonging to the acting user by its generated session id
+    public async endLoginSessionById(
+        entityManager: EntityManager,
+        actingUser: UserRecord,
+        sessionId: string,
+    ): Promise<void> {
+        const loginSession: LoginSessionRecord | null = await LoginSessionRecord.findById(entityManager, sessionId);
+
+        if (loginSession === null || loginSession.userId !== actingUser.id) {
+            throw new AuthError("not_found", "There is no such login session.");
+        }
+
+        loginSession.delete(entityManager);
+        AuthEventRecord.create(
+            entityManager,
+            {
+                kind: "sessions-revoked",
+                userId: actingUser.id,
+                actingUserId: actingUser.id,
+                detail: { sessionId: loginSession.id },
+            },
+        );
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // ends every login session of the current login's user except the current login itself ("log out everywhere else")
+    public async endOtherLoginSessions(
+        entityManager: EntityManager,
+        currentLoginSession: LoginSessionRecord,
+    ): Promise<void> {
+        await LoginSessionRecord.deleteByUser(
+            entityManager,
+            currentLoginSession.userId,
+            currentLoginSession.tokenHash,
+        );
+        AuthEventRecord.create(
+            entityManager,
+            {
+                kind: "sessions-revoked",
+                userId: currentLoginSession.userId,
+                actingUserId: currentLoginSession.userId,
+                detail: { sessionId: currentLoginSession.id },
+            },
+        );
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // ends every login session of the given user, in the caller's transaction
+    public async endAllLoginSessionsForUser(
+        entityManager: EntityManager,
+        user: UserRecord,
+        actingUser: UserRecord | null = null,
+    ): Promise<void> {
+        await LoginSessionRecord.deleteByUser(entityManager, user.id, null);
+        AuthEventRecord.create(
+            entityManager,
+            {
+                kind: "sessions-revoked",
+                userId: user.id,
+                actingUserId: actingUser?.id ?? null,
+                detail: { username: user.username },
+            },
+        );
     }
 }

@@ -1,8 +1,9 @@
 import * as crypto from "node:crypto";
 import type { EntityManager } from "@mikro-orm/core";
 import { AuthError } from "../AuthError.ts";
+import { AuthEventRecord } from "../AuthEventRecord.ts";
 import { AuthService } from "../AuthService.ts";
-import type { LoginSessionRecord } from "../LoginSessionRecord.ts";
+import type { LoginSessionContext, LoginSessionRecord } from "../LoginSessionRecord.ts";
 import type { ExternalIdentity } from "./ExternalIdentity.ts";
 import type { OidcProviderSettings } from "./OidcProviderSettings.ts";
 import { ProviderGroupRecord } from "../ProviderGroupRecord.ts";
@@ -36,6 +37,7 @@ export class OidcAuthentication {
         entityManager: EntityManager,
         provider: OidcProviderSettings,
         identity: ExternalIdentity,
+        context: LoginSessionContext = {},
     ): Promise<LoginSessionRecord> {
         let user: UserRecord | null = await UserRecord.findByIssuerAndSubject(
             entityManager,
@@ -77,6 +79,24 @@ export class OidcAuthentication {
             user,
             provider.id,
             groupNames,
+            context,
+        );
+
+        AuthEventRecord.create(
+            entityManager,
+            {
+                occurredAt: result.createdAt,
+                kind: "login-succeeded",
+                userId: user.id,
+                actingUserId: user.id,
+                address: context.address ?? null,
+                detail: {
+                    username: user.username,
+                    issuer: identity.issuer,
+                    providerName: provider.name,
+                    sessionId: result.id,
+                },
+            },
         );
 
         return result;

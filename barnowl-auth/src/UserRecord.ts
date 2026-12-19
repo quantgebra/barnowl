@@ -1,7 +1,8 @@
 import * as crypto from "node:crypto";
-import type { EntityManager } from "@mikro-orm/core";
+import type { EntityManager, EntityName } from "@mikro-orm/core";
 import { EntitySchema } from "@mikro-orm/core";
 import { AuthError } from "./AuthError.ts";
+import { AuthEventRecord } from "./AuthEventRecord.ts";
 
 // =====================================================================================================================
 // a user name of an account of this server or of a service account: lower case letters, digits and . _ - + @, which is
@@ -76,6 +77,7 @@ export class UserRecord {
     public static async createServiceAccount(
         entityManager: EntityManager,
         input: ServiceAccountInput,
+        actingUser: UserRecord | null = null,
     ): Promise<UserRecord> {
         const username: string = UserRecord.sanitizeUserName(input.username);
         const existingUser: UserRecord | null = await UserRecord.findByIssuerAndUsername(
@@ -89,6 +91,7 @@ export class UserRecord {
         }
 
         const id: string = crypto.randomUUID();
+        const now: Date = new Date();
         const result: UserRecord = UserRecord.create(
             entityManager,
             {
@@ -99,7 +102,18 @@ export class UserRecord {
                 displayName: input.displayName.trim() || username,
                 email: null,
                 isDisabled: false,
-                createdAt: new Date(),
+                createdAt: now,
+            },
+        );
+
+        AuthEventRecord.create(
+            entityManager,
+            {
+                occurredAt: now,
+                kind: "service-account-created",
+                userId: result.id,
+                actingUserId: actingUser?.id ?? null,
+                detail: { username },
             },
         );
 
@@ -109,7 +123,9 @@ export class UserRecord {
     // -----------------------------------------------------------------------------------------------------------------
     // the user with the id, null when there is none
     public static async findById(entityManager: EntityManager, id: string): Promise<UserRecord | null> {
-        return entityManager.findOne(UserRecord, { id });
+        const result: UserRecord | null = await entityManager.findOne(UserRecord, { id });
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -132,22 +148,25 @@ export class UserRecord {
         issuer: string,
         subject: string,
     ): Promise<UserRecord | null> {
-        return entityManager.findOne(
+        const result: UserRecord | null = await entityManager.findOne(
             UserRecord,
             {
                 issuer,
                 subject,
             },
         );
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
     // the users with the ids, by id, read in one query; an id that no user has is left out
     public static async listByIds(entityManager: EntityManager, ids: string[]): Promise<Map<string, UserRecord>> {
         let records: UserRecord[] = [];
+        const uniqueIds: string[] = [...new Set(ids)];
 
-        if (ids.length > 0) {
-            records = await entityManager.find(UserRecord, { id: { $in: [...new Set(ids)] } });
+        if (uniqueIds.length > 0) {
+            records = await entityManager.find(UserRecord, { id: { $in: uniqueIds } });
         }
 
         const result: Map<string, UserRecord> = new Map(records.map((record) => [record.id, record]));
@@ -158,25 +177,31 @@ export class UserRecord {
     // -----------------------------------------------------------------------------------------------------------------
     // every user, sorted by user name
     public static async listAll(entityManager: EntityManager): Promise<UserRecord[]> {
-        return entityManager.find(UserRecord, {}, { orderBy: { username: "asc" } });
+        const result: UserRecord[] = await entityManager.find(UserRecord, {}, { orderBy: { username: "asc" } });
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
     // how many users there are
     public static async count(entityManager: EntityManager): Promise<number> {
-        return entityManager.count(UserRecord, {});
+        const result: number = await entityManager.count(UserRecord, {});
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
     // how many users that an issuer vouches for are not disabled
     public static async countActiveByIssuer(entityManager: EntityManager, issuer: string): Promise<number> {
-        return entityManager.count(
+        const result: number = await entityManager.count(
             UserRecord,
             {
                 issuer,
                 isDisabled: false,
             },
         );
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -186,13 +211,15 @@ export class UserRecord {
         issuer: string,
         username: string,
     ): Promise<UserRecord | null> {
-        return entityManager.findOne(
+        const result: UserRecord | null = await entityManager.findOne(
             UserRecord,
             {
                 issuer,
                 username: username.toLowerCase(),
             },
         );
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -224,7 +251,7 @@ export class UserRecord {
     // =================================================================================================================
     // identifier of the user, which never changes and is what records of who did something refer to
     public readonly id: string;
-    // who vouches for the user: "local", or the issuer of an OIDC provider
+    // who vouches for the user: "local", "service", or the issuer of an OIDC provider
     public readonly issuer: string;
     // what the issuer calls the user, which does not change
     public readonly subject: string;
@@ -289,19 +316,42 @@ export class UserRecord {
         }
 
         this.isDisabled = true;
+
         // the registered entity keeps this record and LoginSessionRecord from importing each other in a cycle
-        entityManager.remove(
-            await entityManager.find(
-                entityManager.getMetadata().getByClassName("LoginSessionRecord").class,
-                { userId: this.id },
-            ),
+        const loginSessionClass: EntityName<{ userId: string }> = entityManager
+            .getMetadata()
+            .getByClassName("LoginSessionRecord")
+            .class;
+        const activeSessions: Array<{ userId: string }> = await entityManager.find(
+            loginSessionClass,
+            { userId: this.id },
+        );
+
+        entityManager.remove(activeSessions);
+        AuthEventRecord.create(
+            entityManager,
+            {
+                kind: "account-disabled",
+                userId: this.id,
+                actingUserId: actingUser.id,
+                detail: { username: this.username },
+            },
         );
     }
 
     // -----------------------------------------------------------------------------------------------------------------
-    // lets the user log in again, after they were disabled
-    public enable(): void {
+    // lets the user log in again, after they were disabled, recording the change in the caller's transaction
+    public enable(entityManager: EntityManager, actingUser: UserRecord | null = null): void {
         this.isDisabled = false;
+        AuthEventRecord.create(
+            entityManager,
+            {
+                kind: "account-enabled",
+                userId: this.id,
+                actingUserId: actingUser?.id ?? null,
+                detail: { username: this.username },
+            },
+        );
     }
 
     // -----------------------------------------------------------------------------------------------------------------

@@ -2,8 +2,13 @@ import * as crypto from "node:crypto";
 import type { EntityManager } from "@mikro-orm/core";
 import { ApiKeyRecord } from "./ApiKeyRecord.ts";
 import { AuthError } from "../AuthError.ts";
+import { AuthEventRecord } from "../AuthEventRecord.ts";
 import * as tokenSecretsModule from "../TokenSecrets.ts";
 import { UserRecord } from "../UserRecord.ts";
+
+// =====================================================================================================================
+// valid product key prefixes such as "yd_" or "pr_": lower-case letters or digits followed by an underscore
+const KEY_PREFIX_REGEXP: RegExp = /^[a-z0-9]{1,16}_$/;
 
 // =====================================================================================================================
 // what to make of a new api key: what it is for, after how many days it stops working (null for a key that never
@@ -30,29 +35,40 @@ export type AuthenticatedApiKey = {
 
 // =====================================================================================================================
 // acting with an api key, which is how a script or CI gets in without logging in: the key stands for a user and is
-// sent with each request. A person makes keys for themselves, never for another person, and keys for a service
-// account, which is a user for a program, are made for it by whom the server lets do that (YardDog: administrators).
-// A key acts with the roles that an administrator gave its user, and never with the ones that a provider sent with a
-// login, since there is no login. It is not a login: it makes no session.
+// sent with each request. Each host server supplies its own prefix (such as "yd_" or "pr_") so leaked keys are
+// distinguishable by product and never collide with login cookies. A person makes keys for themselves, never for
+// another person, and keys for a service account are made for it by whom the server lets do that.
 export class ApiKeyAuthentication {
 
     // =================================================================================================================
     // CLASS
     // =================================================================================================================
-    // what every secret of a key starts with, so that a leaked one can be found by a scanner and told from a cookie
-    public static readonly PREFIX: string = "yd_";
     // the longest name of a key
-    public static readonly NAME_LENGTH: number = 64;
+    public static readonly MAXIMUM_NAME_LENGTH: number = 64;
     // the most days that a key may be made to last
     public static readonly MAXIMUM_DAYS: number = 3650;
     // how many characters of the secret are kept to be shown, after the prefix
-    private static readonly SHOWN_CHARACTERS: number = 5;
+    private static readonly SHOWN_CHARACTER_COUNT: number = 5;
     // how long a use of a key is not noted again, so that a busy script does not write for each request
     private static readonly NOTE_USE_MINUTES: number = 5;
 
     // =================================================================================================================
     // INSTANCE
     // =================================================================================================================
+    // the product-specific prefix every secret of this server starts with, such as "yd_" or "pr_"
+    public readonly prefix: string;
+
+    // -----------------------------------------------------------------------------------------------------------------
+    constructor(prefix: string) {
+        if (!KEY_PREFIX_REGEXP.test(prefix)) {
+            throw new Error(
+                `Invalid API key prefix "${prefix}": expected 1 to 16 lower-case letters or digits ending with "_".`,
+            );
+        }
+
+        this.prefix = prefix;
+    }
+
     // -----------------------------------------------------------------------------------------------------------------
     // makes a key that acts as the acting user, or as a service account; never one that acts as another person, since
     // the person would not know of it and could not tell its use from their own. Who may make keys for service accounts
@@ -78,13 +94,13 @@ export class ApiKeyAuthentication {
         const name: string = this.checkedName(request.name);
         const now: Date = new Date();
         const expiresAt: Date | null = this.expiryAfter(request.expiresInDays, now);
-        const token: string = ApiKeyAuthentication.PREFIX + tokenSecretsModule.newToken();
+        const token: string = this.prefix + tokenSecretsModule.newToken();
         const key: ApiKeyRecord = ApiKeyRecord.create(
             entityManager,
             {
                 id: crypto.randomUUID(),
                 tokenHash: tokenSecretsModule.hashToken(token),
-                prefix: token.slice(0, ApiKeyAuthentication.PREFIX.length + ApiKeyAuthentication.SHOWN_CHARACTERS),
+                prefix: token.slice(0, this.prefix.length + ApiKeyAuthentication.SHOWN_CHARACTER_COUNT),
                 name,
                 userId: owner.id,
                 createdBy: actingUser.id,
@@ -93,6 +109,23 @@ export class ApiKeyAuthentication {
                 isReadOnly: request.isReadOnly === true,
             },
         );
+
+        AuthEventRecord.create(
+            entityManager,
+            {
+                occurredAt: now,
+                kind: "key-created",
+                userId: owner.id,
+                actingUserId: actingUser.id,
+                detail: {
+                    keyId: key.id,
+                    keyName: key.name,
+                    keyPrefix: key.prefix,
+                    isReadOnly: key.isReadOnly,
+                },
+            },
+        );
+
         const result: NewApiKey = {
             token,
             key,
@@ -119,11 +152,13 @@ export class ApiKeyAuthentication {
         let key: ApiKeyRecord | null = null;
         const now: Date = new Date();
 
-        if (token.startsWith(ApiKeyAuthentication.PREFIX)) {
+        if (token.startsWith(this.prefix)) {
             key = await ApiKeyRecord.findByTokenHash(entityManager, tokenSecretsModule.hashToken(token));
         }
 
-        if (key !== null && !key.isExpired(now)) {
+        const isActiveKey: boolean = key !== null && !key.isExpired(now);
+
+        if (isActiveKey && key !== null) {
             const user: UserRecord | null = await UserRecord.findById(entityManager, key.userId);
 
             if (user !== null && !user.isDisabled) {
@@ -143,12 +178,12 @@ export class ApiKeyAuthentication {
     private checkedName(name: string): string {
         const result: string = name.trim();
         const hasControlCharacters: boolean = /[\u0000-\u001f]/.test(result);
-        const isLengthRight: boolean = result.length > 0 && result.length <= ApiKeyAuthentication.NAME_LENGTH;
+        const isLengthRight: boolean = result.length > 0 && result.length <= ApiKeyAuthentication.MAXIMUM_NAME_LENGTH;
 
         if (!isLengthRight || hasControlCharacters) {
             throw new AuthError(
                 "invalid_request",
-                `A key needs a name of 1 to ${ApiKeyAuthentication.NAME_LENGTH} characters, without control `
+                `A key needs a name of 1 to ${ApiKeyAuthentication.MAXIMUM_NAME_LENGTH} characters, without control `
                 + "characters.",
             );
         }

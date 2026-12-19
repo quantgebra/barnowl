@@ -1,4 +1,5 @@
 import type { EntityManager } from "@mikro-orm/core";
+import { AuthError } from "@quantgebra/barnowl-auth/AuthError.ts";
 import type { AuthService } from "@quantgebra/barnowl-auth/AuthService.ts";
 import { UserRecord } from "@quantgebra/barnowl-auth/UserRecord.ts";
 import type {
@@ -7,12 +8,13 @@ import type {
     InviteLink,
     InviteRequest,
     LocalAuthentication,
+    LocalLoginOutcome,
     UserAndInviteLink,
 } from "@quantgebra/barnowl-auth/local/LocalAuthentication.ts";
 import type { ExternalIdentity } from "@quantgebra/barnowl-auth/oidc/ExternalIdentity.ts";
 import type { OidcAuthentication } from "@quantgebra/barnowl-auth/oidc/OidcAuthentication.ts";
 import type { OidcProviderSettings } from "@quantgebra/barnowl-auth/oidc/OidcProviderSettings.ts";
-import type { LoginSessionRecord } from "@quantgebra/barnowl-auth/LoginSessionRecord.ts";
+import type { LoginSessionContext, LoginSessionRecord } from "@quantgebra/barnowl-auth/LoginSessionRecord.ts";
 
 // =====================================================================================================================
 // the logins and the accounts as the entry points of a server use them: each call is made in a transaction of its
@@ -58,21 +60,6 @@ export class AuthEntryPoints {
     }
 
     // -----------------------------------------------------------------------------------------------------------------
-    private async authenticateIn(entityManager: EntityManager, token: string): Promise<UserRecord | null> {
-        let result: UserRecord | null = null;
-        const loginSession: LoginSessionRecord | null = await this.authService.getLoginSessionForToken(
-            entityManager,
-            token,
-        );
-
-        if (loginSession !== null) {
-            result = await loginSession.getUser(entityManager);
-        }
-
-        return result;
-    }
-
-    // -----------------------------------------------------------------------------------------------------------------
     public async logout(token: string): Promise<void> {
         await this.entityManager.transactional(
             (entityManager: EntityManager) => this.authService.endLoginSession(entityManager, token),
@@ -80,10 +67,42 @@ export class AuthEntryPoints {
     }
 
     // -----------------------------------------------------------------------------------------------------------------
+    public async listActiveSessions(user: UserRecord): Promise<LoginSessionRecord[]> {
+        const result: LoginSessionRecord[] = await this.entityManager.transactional(
+            (entityManager: EntityManager) => this.authService.listActiveLoginSessions(entityManager, user),
+        );
+
+        return result;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    public async endOtherSessions(currentLoginSession: LoginSessionRecord): Promise<void> {
+        await this.entityManager.transactional(
+            (entityManager: EntityManager) => this.authService.endOtherLoginSessions(
+                entityManager,
+                currentLoginSession,
+            ),
+        );
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    public async endSessionById(actingUser: UserRecord, sessionId: string): Promise<void> {
+        await this.entityManager.transactional(
+            (entityManager: EntityManager) => this.authService.endLoginSessionById(
+                entityManager,
+                actingUser,
+                sessionId,
+            ),
+        );
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
     public async listUsers(): Promise<UserRecord[]> {
-        return this.entityManager.transactional(
+        const result: UserRecord[] = await this.entityManager.transactional(
             (entityManager: EntityManager) => UserRecord.listAll(entityManager),
         );
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -96,22 +115,54 @@ export class AuthEntryPoints {
 
     // -----------------------------------------------------------------------------------------------------------------
     // lets the user log in again, as the route handler of a server's page of users does
-    public async enableUser(userId: string): Promise<void> {
+    public async enableUser(userId: string, actingUser: UserRecord | null = null): Promise<void> {
         await this.entityManager.transactional(
-            (entityManager: EntityManager) => this.enableUserIn(entityManager, userId),
+            (entityManager: EntityManager) => this.enableUserIn(entityManager, userId, actingUser),
         );
     }
 
     // -----------------------------------------------------------------------------------------------------------------
-    public async login(username: string, password: string, address: string): Promise<LoginSessionRecord> {
-        return this.entityManager.transactional(
+    // attempts a local login in one transaction, returning the outcome (and committing any audit events)
+    public async attemptLogin(
+        username: string,
+        password: string,
+        address: string,
+        userAgent: string | null = null,
+    ): Promise<LocalLoginOutcome> {
+        const result: LocalLoginOutcome = await this.entityManager.transactional(
             (entityManager: EntityManager) => this.localAuthentication.login(
                 entityManager,
                 username,
                 password,
                 address,
+                userAgent,
             ),
         );
+
+        return result;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    // convenience helper that runs attemptLogin (committing failed-login events first) and throws AuthError on refusal
+    public async login(
+        username: string,
+        password: string,
+        address: string,
+        userAgent: string | null = null,
+    ): Promise<LoginSessionRecord> {
+        const outcome: LocalLoginOutcome = await this.attemptLogin(username, password, address, userAgent);
+
+        if (outcome.kind === "throttled") {
+            throw new AuthError("throttled", outcome.message);
+        }
+
+        if (outcome.kind === "failed") {
+            throw new AuthError("invalid_credentials", outcome.message);
+        }
+
+        const result: LoginSessionRecord = outcome.loginSession;
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -120,29 +171,45 @@ export class AuthEntryPoints {
         const userAndInviteLink: UserAndInviteLink = await this.entityManager.transactional(
             (entityManager: EntityManager) => this.localAuthentication.invite(entityManager, creator, request),
         );
+        const result: InviteLink = userAndInviteLink.link;
 
-        return userAndInviteLink.link;
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
     public async inviteInfo(token: string): Promise<InviteInfo | null> {
-        return this.entityManager.transactional(
+        const result: InviteInfo | null = await this.entityManager.transactional(
             (entityManager: EntityManager) => this.localAuthentication.inviteInfo(entityManager, token),
         );
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
-    public async acceptInvite(token: string, password: string): Promise<LoginSessionRecord> {
-        return this.entityManager.transactional(
-            (entityManager: EntityManager) => this.localAuthentication.acceptInvite(entityManager, token, password),
+    public async acceptInvite(
+        token: string,
+        password: string,
+        context: LoginSessionContext = {},
+    ): Promise<LoginSessionRecord> {
+        const result: LoginSessionRecord = await this.entityManager.transactional(
+            (entityManager: EntityManager) => this.localAuthentication.acceptInvite(
+                entityManager,
+                token,
+                password,
+                context,
+            ),
         );
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
     public async resetLink(creator: UserRecord | null, userId: string): Promise<InviteLink> {
-        return this.entityManager.transactional(
+        const result: InviteLink = await this.entityManager.transactional(
             (entityManager: EntityManager) => this.localAuthentication.resetLink(entityManager, creator, userId),
         );
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -163,30 +230,62 @@ export class AuthEntryPoints {
 
     // -----------------------------------------------------------------------------------------------------------------
     public async withPasswords(userIds: string[]): Promise<Set<string>> {
-        return this.entityManager.transactional(
+        const result: Set<string> = await this.entityManager.transactional(
             (entityManager: EntityManager) => this.localAuthentication.withPasswords(entityManager, userIds),
         );
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
     public async ensureFirstAdministrator(): Promise<FirstAdministratorOutcome> {
-        return this.entityManager.transactional(
+        const result: FirstAdministratorOutcome = await this.entityManager.transactional(
             (entityManager: EntityManager) => this.localAuthentication.ensureFirstAdministrator(entityManager),
         );
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
     public async localUserId(username: string): Promise<string | null> {
-        return this.entityManager.transactional(
+        const result: string | null = await this.entityManager.transactional(
             (entityManager: EntityManager) => this.localAuthentication.localUserId(entityManager, username),
         );
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
-    public async oidcLogin(provider: OidcProviderSettings, identity: ExternalIdentity): Promise<LoginSessionRecord> {
-        return this.entityManager.transactional(
-            (entityManager: EntityManager) => this.oidcAuthentication.login(entityManager, provider, identity),
+    public async oidcLogin(
+        provider: OidcProviderSettings,
+        identity: ExternalIdentity,
+        context: LoginSessionContext = {},
+    ): Promise<LoginSessionRecord> {
+        const result: LoginSessionRecord = await this.entityManager.transactional(
+            (entityManager: EntityManager) => this.oidcAuthentication.login(
+                entityManager,
+                provider,
+                identity,
+                context,
+            ),
         );
+
+        return result;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
+    private async authenticateIn(entityManager: EntityManager, token: string): Promise<UserRecord | null> {
+        let result: UserRecord | null = null;
+        const loginSession: LoginSessionRecord | null = await this.authService.getLoginSessionForToken(
+            entityManager,
+            token,
+        );
+
+        if (loginSession !== null) {
+            result = await loginSession.getUser(entityManager);
+        }
+
+        return result;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -197,9 +296,13 @@ export class AuthEntryPoints {
     }
 
     // -----------------------------------------------------------------------------------------------------------------
-    private async enableUserIn(entityManager: EntityManager, userId: string): Promise<void> {
+    private async enableUserIn(
+        entityManager: EntityManager,
+        userId: string,
+        actingUser: UserRecord | null,
+    ): Promise<void> {
         const user: UserRecord = await UserRecord.findByIdOrRefuse(entityManager, userId);
 
-        user.enable();
+        user.enable(entityManager, actingUser);
     }
 }

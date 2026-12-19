@@ -72,7 +72,11 @@ export class RoleService {
     public static async startUp(entityManager: EntityManager): Promise<boolean> {
         await AuthService.startUp(entityManager);
 
-        const result: boolean = (await RoleRecord.findByName(entityManager, RoleRecord.ADMINISTRATORS)) === null;
+        const existingAdministrators: RoleRecord | null = await RoleRecord.findByName(
+            entityManager,
+            RoleRecord.ADMINISTRATORS,
+        );
+        const result: boolean = existingAdministrators === null;
 
         await RoleRecord.createMissing(entityManager, [RoleRecord.ADMINISTRATORS]);
 
@@ -123,7 +127,7 @@ export class RoleService {
         const givenRoleNames: string[] = await UserRoleRecord.roleNamesByUser(entityManager, user.id);
         let providerRoleNames: string[] = [];
 
-        if (providerId !== null) {
+        if (providerId !== null && providerGroupNames.length > 0) {
             providerRoleNames = await RoleMappingRecord.mappedRoleNames(
                 entityManager,
                 providerId,
@@ -155,10 +159,8 @@ export class RoleService {
         const records: RoleRecord[] = await RoleRecord.listAll(entityManager);
         const mappings: RoleMappingRecord[] = await RoleMappingRecord.listAll(entityManager);
         const providerNames: Map<string, string> = await this.providerNamesIn(entityManager);
-        const memberCounts: Map<string, number> = await UserRoleRecord.countsByRole(
-            entityManager,
-            records.map((record) => record.id),
-        );
+        const roleIds: string[] = records.map((record) => record.id);
+        const memberCounts: Map<string, number> = await UserRoleRecord.countsByRole(entityManager, roleIds);
         const ruleCounts: Map<string, number> = await this.rolePolicy.ruleCountByRoleName(entityManager);
 
         for (const record of records) {
@@ -227,7 +229,9 @@ export class RoleService {
             );
         }
 
-        if ((await RoleRecord.findByName(entityManager, name)) !== null) {
+        const existingRole: RoleRecord | null = await RoleRecord.findByName(entityManager, name);
+
+        if (existingRole !== null) {
             throw new AuthError("conflict", `There is already a role named "${name}".`);
         }
 
@@ -242,16 +246,17 @@ export class RoleService {
         name: string,
         description: string,
     ): Promise<void> {
-        const role: RoleRecord | null = await RoleRecord.findByName(entityManager, name);
+        const trimmedName: string = name.trim();
+        const role: RoleRecord | null = await RoleRecord.findByName(entityManager, trimmedName);
 
         if (role === null) {
-            throw new AuthError("not_found", `There is no role named "${name}".`);
+            throw new AuthError("not_found", `There is no role named "${trimmedName}".`);
         }
 
         if (role.isGenerated()) {
             throw new AuthError(
                 "invalid_request",
-                `The server made "${name}" and writes its description itself, so it cannot be changed.`,
+                `The server made "${trimmedName}" and writes its description itself, so it cannot be changed.`,
             );
         }
 
@@ -260,34 +265,46 @@ export class RoleService {
 
     // -----------------------------------------------------------------------------------------------------------------
     // removes a role that nobody was put in, that no rule names and that nothing is mapped to, in the caller's
-    // transaction
+    // transaction, querying only the target role's counts rather than hydrating all roles
     public async remove(entityManager: EntityManager, name: string): Promise<void> {
-        const role: RoleView | undefined = (await this.list(entityManager)).find((item) => item.name === name);
-        const record: RoleRecord | null = await RoleRecord.findByName(entityManager, name);
+        const trimmedName: string = name.trim();
+        const record: RoleRecord | null = await RoleRecord.findByName(entityManager, trimmedName);
 
-        if (role === undefined || record === null) {
-            throw new AuthError("not_found", `There is no role named "${name}".`);
+        if (record === null) {
+            throw new AuthError("not_found", `There is no role named "${trimmedName}".`);
         }
 
-        if (name === RoleRecord.ADMINISTRATORS) {
-            throw new AuthError("conflict", `"${name}" is the role of the administrators, which is always there.`);
-        }
-
-        if (role.memberCount > 0) {
+        if (trimmedName === RoleRecord.ADMINISTRATORS) {
             throw new AuthError(
                 "conflict",
-                `${role.memberCount} user(s) are in "${name}": take them out of it first.`,
+                `"${trimmedName}" is the role of the administrators, which is always there.`,
             );
         }
 
-        if (role.ruleCount > 0) {
-            throw new AuthError("conflict", `${role.ruleCount} rule(s) name "${name}": remove them first.`);
-        }
+        const memberCounts: Map<string, number> = await UserRoleRecord.countsByRole(entityManager, [record.id]);
+        const memberCount: number = memberCounts.get(record.id) ?? 0;
 
-        if (role.mappedFrom.length > 0) {
+        if (memberCount > 0) {
             throw new AuthError(
                 "conflict",
-                `${role.mappedFrom.length} provider group(s) are mapped to "${name}": remove the mappings first.`,
+                `${memberCount} user(s) are in "${trimmedName}": take them out of it first.`,
+            );
+        }
+
+        const ruleCounts: Map<string, number> = await this.rolePolicy.ruleCountByRoleName(entityManager);
+        const ruleCount: number = ruleCounts.get(record.name) ?? 0;
+
+        if (ruleCount > 0) {
+            throw new AuthError("conflict", `${ruleCount} rule(s) name "${trimmedName}": remove them first.`);
+        }
+
+        const mappingCounts: Map<string, number> = await RoleMappingRecord.countsByRole(entityManager, [record.id]);
+        const mappingCount: number = mappingCounts.get(record.id) ?? 0;
+
+        if (mappingCount > 0) {
+            throw new AuthError(
+                "conflict",
+                `${mappingCount} provider group(s) are mapped to "${trimmedName}": remove the mappings first.`,
             );
         }
 
@@ -301,7 +318,6 @@ export class RoleService {
         const providerName: string = input.providerName.trim();
         const providerGroup: string = input.providerGroup.trim();
         const roleName: string = input.roleName.trim();
-
         const providerRecord: OidcProviderRecord | null = await OidcProviderRecord.findByName(
             entityManager,
             providerName,
@@ -336,18 +352,21 @@ export class RoleService {
     // -----------------------------------------------------------------------------------------------------------------
     // takes a mapping away, in the caller's transaction
     public async removeMapping(entityManager: EntityManager, input: MappingInput): Promise<void> {
+        const providerName: string = input.providerName.trim();
+        const providerGroup: string = input.providerGroup.trim();
+        const roleName: string = input.roleName.trim();
         const providerRecord: OidcProviderRecord | null = await OidcProviderRecord.findByName(
             entityManager,
-            input.providerName,
+            providerName,
         );
-        const roleRecord: RoleRecord | null = await RoleRecord.findByName(entityManager, input.roleName);
+        const roleRecord: RoleRecord | null = await RoleRecord.findByName(entityManager, roleName);
         let mapping: RoleMappingRecord | null = null;
 
         if (providerRecord !== null && roleRecord !== null) {
             mapping = await RoleMappingRecord.find(
                 entityManager,
                 providerRecord.id,
-                input.providerGroup,
+                providerGroup,
                 roleRecord.id,
             );
         }

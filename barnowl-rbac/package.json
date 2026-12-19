@@ -1,6 +1,6 @@
 {
   "name": "@quantgebra/barnowl-rbac",
-  "version": "1.0.1",
+  "version": "0.1.0",
   "license": "Apache-2.0",
   "type": "module",
   "description": "BarnOwl role-based access control: roles, user-role assignments, and OIDC provider group mappings on @quantgebra/barnowl-auth",
